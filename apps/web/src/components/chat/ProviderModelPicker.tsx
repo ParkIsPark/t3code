@@ -2,7 +2,8 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, plural, part } from "gt-react";
 import {
   createContext,
@@ -27,6 +28,7 @@ import { ModelEsque, getDisplayModelName, getTriggerDisplayModelName } from "./p
 import {
   resolveProviderInstanceInitials,
   shouldShowInstanceBadge,
+  usesApiAuthentication,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { ComposerControl, type ComposerControlSize } from "./ComposerControl";
@@ -92,6 +94,8 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   };
 }
 
+const noProviderSettings = Atom.make(null);
+
 /** What a docked effort column needs from its picker: the model it serves. */
 export const DockedPickerContext = createContext<{ modelLabel: string }>({ modelLabel: "" });
 
@@ -142,6 +146,20 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
   const registry = useContext(RegistryContext);
+  const providerSettings = useAtomValue(
+    props.environmentId
+      ? serverEnvironment.settingsValueAtom(props.environmentId)
+      : noProviderSettings,
+  );
+  const iconFor = (instanceId: ProviderInstanceId) => {
+    const config = providerSettings?.providerInstances[instanceId]?.config;
+    return typeof config === "object" &&
+      config !== null &&
+      "iconDataUrl" in config &&
+      typeof config.iconDataUrl === "string"
+      ? config.iconDataUrl
+      : undefined;
+  };
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -429,6 +447,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                       key={`${selection.instanceId}:${selection.model}`}
                       driverKind={selection.entry.driverKind}
                       displayName={selection.entry.displayName}
+                      iconDataUrl={iconFor(selection.entry.instanceId)}
                       accentColor={selection.entry.accentColor}
                       acpRegistryAgentId={selection.entry.acpRegistryAgentId}
                       acpRegistryIconUrl={selection.entry.acpRegistryIconUrl}
@@ -449,6 +468,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               <ProviderInstanceIcon
                 driverKind={activeEntry.driverKind}
                 displayName={activeEntry.displayName}
+                iconDataUrl={iconFor(activeEntry.instanceId)}
                 accentColor={activeEntry.accentColor}
                 acpRegistryAgentId={activeEntry.acpRegistryAgentId}
                 acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
@@ -473,6 +493,18 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </SharedTooltipTrigger>
           )}
           {props.triggerSuffix}
+          {activeEntry &&
+          !selectedEntries &&
+          (activeEntry.driverKind === "api" ||
+            (props.instanceEntries.some((entry) => entry.driverKind === "api") &&
+              usesApiAuthentication(
+                activeEntry,
+                providerSettings?.providerInstances[activeEntry.instanceId]?.config,
+              ))) ? (
+            <Badge variant="outline" size="sm">
+              API
+            </Badge>
+          ) : null}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge variant="outline" size="sm">
               <T context="badge on a model that cannot be selected">Unavailable</T>

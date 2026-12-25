@@ -67,6 +67,7 @@ import { AddProviderInstanceWizardSteps } from "./AddProviderInstanceWizardSteps
 import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearchStep";
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
+import { ApiProviderDialog } from "./ApiProvidersSettings";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
@@ -162,6 +163,7 @@ export function AddProviderInstanceDialog({
 
   const [wizardStep, setWizardStep] = useState(0);
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
+  const [addingCustomApi, setAddingCustomApi] = useState(false);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
@@ -270,6 +272,10 @@ export function AddProviderInstanceDialog({
   };
 
   const navigateToStep = (requestedStep: number) => {
+    if (wizardStep === 0 && requestedStep > 0 && driver === "api") {
+      setAddingCustomApi(true);
+      return;
+    }
     applyWizardNavigation(
       isAcpRegistry
         ? isLocalAcp
@@ -406,6 +412,17 @@ export function AddProviderInstanceDialog({
     if (isAcpRegistry) void handleSave();
     else navigateToStep(wizardStep + 1);
   };
+
+  if (addingCustomApi) {
+    return (
+      <ApiProviderDialog
+        environmentId={environmentId}
+        editing="new"
+        onClose={() => onOpenChange(false)}
+        onCreated={(id) => onCreated?.(id, ProviderDriverKind.make("api"))}
+      />
+    );
+  }
 
   if (addingChatGptAccount) {
     return (

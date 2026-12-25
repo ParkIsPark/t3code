@@ -41,6 +41,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
+import { UsageCreditsSection } from "./UsageCreditsSection";
 import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -433,5 +434,12 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  return (
+    <div className="grid gap-3">
+      {[...selected.keys()].map((id) => (
+        <UsageCreditsSection key={id} environmentId={id} />
+      ))}
+      <UsageLimitsPooled presentations={selected} now={now} />
+    </div>
+  );
 }

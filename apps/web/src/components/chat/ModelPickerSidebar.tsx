@@ -1,5 +1,9 @@
 import { Toolbar } from "@base-ui/react/toolbar";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import { serverEnvironment } from "../../state/server";
 import { memo, type Dispatch, type SetStateAction, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
 import { PlusIcon, StarIcon } from "lucide-react";
@@ -10,6 +14,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import {
   isProviderInstancePickerReady,
   shouldShowInstanceBadge,
+  usesApiAuthentication,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 
@@ -48,9 +53,12 @@ const PICKER_TOOLTIP_SIDE = "left" as const;
 const PICKER_TOOLTIP_SIDE_OFFSET = 8;
 const RAIL_BUTTON_CLASS_NAME =
   "relative isolate flex w-full cursor-pointer aspect-square items-center justify-center rounded-md transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none";
+const noSettings = Atom.make(null);
 
 const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   entry: ProviderInstanceEntry;
+  iconDataUrl: string | undefined;
+  showApi: boolean;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   badgeText: string | undefined;
   selected: boolean;
@@ -103,6 +111,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
       <ProviderInstanceIcon
         driverKind={props.entry.driverKind}
         displayName={props.entry.displayName}
+        iconDataUrl={props.iconDataUrl}
         accentColor={props.entry.accentColor}
         acpRegistryAgentId={props.entry.acpRegistryAgentId}
         acpRegistryIconUrl={props.entry.acpRegistryIconUrl}
@@ -118,6 +127,11 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
               : "color-mix(in oklab, var(--muted) 30%, transparent)"
         }
       />
+      {props.showApi ? (
+        <span className="absolute bottom-0 end-0 z-40 rounded bg-card px-0.5 text-3xs font-semibold">
+          API
+        </span>
+      ) : null}
     </Toolbar.Button>
   );
 
@@ -140,6 +154,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
 });
 
 export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
+  environmentId: EnvironmentId | null;
   selectedInstanceId: ProviderInstanceId | "favorites";
   onSelectInstance: (instanceId: ProviderInstanceId | "favorites") => void;
   onFocusSearch: () => void;
@@ -154,6 +169,10 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onAddProvider?: () => void;
 }) {
   const m = useMessages();
+  const settings = useAtomValue(
+    props.environmentId ? serverEnvironment.settingsValueAtom(props.environmentId) : noSettings,
+  );
+  const hasApi = props.instanceEntries.some((entry) => entry.driverKind === "api");
   const showFavorites = props.showFavorites ?? true;
   const [hoveredInstanceId, setHoveredInstanceId] = useState<ProviderInstanceId | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement>(null);
@@ -237,6 +256,24 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             <ModelPickerSidebarItem
               key={entry.instanceId}
               entry={entry}
+              iconDataUrl={(() => {
+                const config = settings?.providerInstances[entry.instanceId]?.config;
+                return entry.driverKind === "api" &&
+                  typeof config === "object" &&
+                  config !== null &&
+                  "iconDataUrl" in config &&
+                  typeof config.iconDataUrl === "string"
+                  ? config.iconDataUrl
+                  : undefined;
+              })()}
+              showApi={
+                entry.driverKind === "api" ||
+                (hasApi &&
+                  usesApiAuthentication(
+                    entry,
+                    settings?.providerInstances[entry.instanceId]?.config,
+                  ))
+              }
               instanceEntries={props.instanceEntries}
               badgeText={props.badgeTextByInstanceId.get(entry.instanceId)}
               selected={props.selectedInstanceId === entry.instanceId}

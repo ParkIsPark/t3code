@@ -1782,6 +1782,12 @@ export function createServerEnvironmentAtoms<R, E>(
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
+    apiProviderBalances: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:api-provider-balances",
+      staleTimeMs: 60_000,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetApiProviderBalances>) =>
+        requestGuarded(WS_METHODS.serverGetApiProviderBalances, input),
+    }),
     usageSummary: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:server:usage-summary",
       persistence: usageSummaryPersistence,
@@ -2283,6 +2289,14 @@ export function createServerEnvironmentAtoms<R, E>(
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
+    }),
+    checkApiProviderBalance: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:check-api-provider-balance",
+      tag: WS_METHODS.serverCheckApiProviderBalance,
+    }),
+    refreshApiProviderModels: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:refresh-api-provider-models",
+      tag: WS_METHODS.serverRefreshApiProviderModels,
     }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",

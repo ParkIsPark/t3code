@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
+      apiProviders: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
       usagePriceOverrides: true,

@@ -1,3 +1,4 @@
+import { isApiKeyAuthType } from "../../providerInstances";
 import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import { SettingsGroup } from "./SettingsGroup";
@@ -120,6 +121,7 @@ import { ProviderInstanceCard } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
+import { ApiProvidersSettings } from "./ApiProvidersSettings";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
@@ -568,6 +570,10 @@ export function EnvironmentProviderSettings({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
   );
+  const supportsApiProviders = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.apiProviders === true,
+  );
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -705,7 +711,9 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  const rows = deriveProviderInstanceRows(settings, serverProviders, targetInstanceId);
+  const rows = deriveProviderInstanceRows(settings, serverProviders, targetInstanceId).filter(
+    (row) => !supportsApiProviders || row.driver !== "api",
+  );
 
   const targetInstanceMissing =
     targetInstanceId !== undefined &&
@@ -834,6 +842,36 @@ export function EnvironmentProviderSettings({
         selected={mode === "list" && selectedRow?.instanceId === row.instanceId}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
+        showApi={
+          supportsApiProviders &&
+          Object.values(settings.providerInstances).some((instance) => instance.driver === "api") &&
+          (isApiKeyAuthType(
+            serverProviders.find((candidate) => candidate.instanceId === row.instanceId)?.auth
+              ?.type,
+          ) ||
+            (row.driver === "antigravity" &&
+              typeof row.explicitInstance?.config === "object" &&
+              row.explicitInstance.config !== null &&
+              "authMethod" in row.explicitInstance.config &&
+              row.explicitInstance.config.authMethod === "gemini-api-key"))
+        }
+        showSubscription={
+          mode === "editor" &&
+          supportsApiProviders &&
+          Object.values(settings.providerInstances).some((instance) => instance.driver === "api") &&
+          !isApiKeyAuthType(
+            serverProviders.find((candidate) => candidate.instanceId === row.instanceId)?.auth
+              ?.type,
+          ) &&
+          !(
+            row.driver === "antigravity" &&
+            typeof row.explicitInstance?.config === "object" &&
+            row.explicitInstance.config !== null &&
+            "authMethod" in row.explicitInstance.config &&
+            row.explicitInstance.config.authMethod === "gemini-api-key"
+          ) &&
+          (row.driver === "codex" || row.driver === "claudeAgent" || row.driver === "antigravity")
+        }
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
         isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
         showProjectOverride={enablement.projectScoped}
@@ -977,6 +1015,10 @@ export function EnvironmentProviderSettings({
         </SettingsGroup>
       </SettingsSection>
 
+      <ApiProvidersSettings
+        environmentId={environmentId}
+        readOnly={readOnly || !canManageProviders || !canWriteSettings}
+      />
       <UsageProviderSettings
         key={environmentId}
         environmentId={environmentId}
@@ -1136,6 +1178,8 @@ function ProviderInstanceRow({
   selected,
   readOnly,
   canWriteSettings,
+  showSubscription,
+  showApi,
   liveProvider,
   isUpdateDispatching,
   showProjectOverride,
@@ -1158,6 +1202,8 @@ function ProviderInstanceRow({
   readonly selected: boolean;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
+  readonly showSubscription: boolean;
+  readonly showApi: boolean;
   readonly liveProvider: ServerProvider | undefined;
   readonly isUpdateDispatching: boolean;
   readonly showProjectOverride: boolean;
@@ -1229,6 +1275,8 @@ function ProviderInstanceRow({
         ) : undefined
       }
       canWriteSettings={canWriteSettings}
+      showSubscription={showSubscription}
+      showApi={showApi}
       setup={
         mode === "editor" && driver === "antigravity" ? (
           <ProviderSetupSection

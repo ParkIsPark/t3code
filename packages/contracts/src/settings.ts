@@ -1,3 +1,9 @@
+import {
+  ApiProviderPreset,
+  ApiProviderExtraEntry,
+  ApiProviderModelNote,
+  ApiProviderBalanceOverride,
+} from "./apiProvider.ts";
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -1061,6 +1067,67 @@ export const AntigravitySettings = makeProviderSettingsSchema(
   { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
+
+export const ApiProviderSettings = makeProviderSettingsSchema(
+  {
+    enabled: Schema.Boolean.pipe(
+      Schema.withDecodingDefault(Effect.succeed(true)),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    preset: ApiProviderPreset.pipe(
+      Schema.withDecodingDefault(Effect.succeed("openai" as const)),
+      Schema.annotateKey({
+        title: "Provider",
+        providerSettingsForm: {
+          control: "select",
+          options: [
+            { value: "openai", label: "OpenAI" },
+            { value: "anthropic", label: "Anthropic" },
+            { value: "gemini", label: "Gemini" },
+          ],
+        },
+      }),
+    ),
+    apiKey: SettingsSecretValue.pipe(
+      secretSetting,
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({ title: "API key", providerSettingsForm: { control: "password" } }),
+    ),
+    baseUrl: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({ title: "Base URL" }),
+    ),
+    iconDataUrl: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    extraHeaders: Schema.Array(ApiProviderExtraEntry).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    extraParams: Schema.Array(ApiProviderExtraEntry).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    customModels: Schema.Array(CustomModelSetting).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    modelNotes: Schema.Array(ApiProviderModelNote).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    modelsEndpointOverride: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    balanceCheckOverride: Schema.optionalKey(ApiProviderBalanceOverride).pipe(
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+  },
+  { order: ["preset", "apiKey", "baseUrl"] },
+);
+export type ApiProviderSettings = typeof ApiProviderSettings.Type;
 
 export const UsageLimitSourceConfig = Schema.Struct({
   kind: Schema.Literals(["cliproxy", "http"]),

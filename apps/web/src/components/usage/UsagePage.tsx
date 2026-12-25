@@ -282,6 +282,11 @@ export function UsagePage() {
         Array.from(presentations, ([environmentId, presentation]) => {
           if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
           if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
+            if (presentation.serverConfig.environment.capabilities.apiProviders === true) {
+              appAtomRegistry.refresh(
+                serverEnvironment.apiProviderBalances({ environmentId, input: {} }),
+              );
+            }
             return refreshUsageLimits(
               environmentId,
               () =>

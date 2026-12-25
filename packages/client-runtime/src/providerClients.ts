@@ -1,5 +1,10 @@
 import { isProviderDriverKind, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
+import {
+  AntigravitySettings,
+  ApiProviderSettings,
+  ClaudeSettings,
+  CodexSettings,
+} from "@t3tools/contracts/settings";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@t3tools/provider-core/client";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -72,6 +77,14 @@ export const providerClients = makeProviderClientRegistry([
   museClient,
   piClient,
   acpRegistryClient,
+  {
+    driverKind: ProviderDriverKind.make("api"),
+    hasDefaultInstance: false,
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- provider registry label
+    label: "Custom API",
+    modelFamilies: ["GPT-", "GPT ", "Claude ", "Gemini "],
+    settingsSchema: ApiProviderSettings,
+  },
 ]);
 
 export function getProviderClient(driver: string | null | undefined) {

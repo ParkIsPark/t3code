@@ -47,6 +47,22 @@ export interface ProviderInstanceEntry {
   readonly models: ReadonlyArray<ServerProviderModel>;
 }
 
+export function isApiKeyAuthType(type: string | null | undefined): boolean {
+  return type === "api-key" || type === "apiKey" || type === "api_key" || type === "gemini-api-key";
+}
+
+export function usesApiAuthentication(entry: ProviderInstanceEntry, config: unknown): boolean {
+  return (
+    entry.driverKind === "api" ||
+    isApiKeyAuthType(entry.snapshot.auth.type) ||
+    (entry.driverKind === "antigravity" &&
+      typeof config === "object" &&
+      config !== null &&
+      "authMethod" in config &&
+      config.authMethod === "gemini-api-key")
+  );
+}
+
 /** Status dots share one corner per user, so a badge on one row can't move only that row's dot. */
 export function hasInstanceBadge(entries: ReadonlyArray<ProviderInstanceEntry>): boolean {
   return entries.some((entry) => shouldShowInstanceBadge(entry, entries));

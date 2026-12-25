@@ -560,6 +560,8 @@ interface ProviderInstanceCardProps {
   readonly onSelect?: (() => void) | undefined;
   readonly readOnly?: boolean | undefined;
   readonly canWriteSettings?: boolean;
+  readonly showSubscription?: boolean;
+  readonly showApi?: boolean;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
@@ -634,6 +636,8 @@ export function ProviderInstanceCard({
   onSelect,
   readOnly = false,
   canWriteSettings = true,
+  showSubscription = false,
+  showApi = false,
   onUpdate,
   onDelete,
   headerAction,
@@ -959,6 +963,16 @@ export function ProviderInstanceCard({
               <span dir="auto" className="truncate text-sm font-medium text-foreground">
                 {displayName}
               </span>
+              {showApi ? (
+                <Badge variant="outline" size="sm">
+                  API
+                </Badge>
+              ) : null}
+              {showSubscription ? (
+                <Badge variant="outline" size="sm">
+                  <T>Subscription</T>
+                </Badge>
+              ) : null}
               {versionLabel ? (
                 <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
                   {versionLabel}
@@ -1028,6 +1042,16 @@ export function ProviderInstanceCard({
 
   const editorHeaderAction = (
     <div className="flex shrink-0 items-center gap-1.5">
+      {showApi ? (
+        <Badge variant="outline" size="sm">
+          API
+        </Badge>
+      ) : null}
+      {showSubscription ? (
+        <Badge variant="outline" size="sm">
+          <T>Subscription</T>
+        </Badge>
+      ) : null}
       {driverOption?.badgeLabel ? (
         <Badge variant="warning" size="sm" className="shrink-0">
           {driverOption.badgeLabel}

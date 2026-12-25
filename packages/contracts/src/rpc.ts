@@ -1,4 +1,12 @@
 import {
+  ApiProviderBalanceResult,
+  ApiProviderCheckBalanceInput,
+  ApiProviderGetBalancesResult,
+  ApiProviderRefreshModelsInput,
+  ApiProviderRefreshModelsResult,
+  ApiProviderError,
+} from "./apiProvider.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -707,6 +715,9 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
+  serverCheckApiProviderBalance: "server.checkApiProviderBalance",
+  serverGetApiProviderBalances: "server.getApiProviderBalances",
+  serverRefreshApiProviderModels: "server.refreshApiProviderModels",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -1366,6 +1377,22 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerCheckApiProviderBalanceRpc = Rpc.make(WS_METHODS.serverCheckApiProviderBalance, {
+  payload: ApiProviderCheckBalanceInput,
+  success: ApiProviderBalanceResult,
+  error: Schema.Union([ApiProviderError, EnvironmentAuthorizationError]),
+});
+const WsServerGetApiProviderBalancesRpc = Rpc.make(WS_METHODS.serverGetApiProviderBalances, {
+  payload: Schema.Struct({}),
+  success: ApiProviderGetBalancesResult,
+  error: Schema.Union([ApiProviderError, EnvironmentAuthorizationError]),
+});
+const WsServerRefreshApiProviderModelsRpc = Rpc.make(WS_METHODS.serverRefreshApiProviderModels, {
+  payload: ApiProviderRefreshModelsInput,
+  success: ApiProviderRefreshModelsResult,
+  error: Schema.Union([ApiProviderError, EnvironmentAuthorizationError]),
 });
 
 const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
@@ -2885,6 +2912,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
+  WsServerCheckApiProviderBalanceRpc,
+  WsServerGetApiProviderBalancesRpc,
+  WsServerRefreshApiProviderModelsRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,

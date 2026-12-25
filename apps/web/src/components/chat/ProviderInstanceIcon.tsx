@@ -20,6 +20,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
+import { ServerIcon } from "lucide-react";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -94,6 +95,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   accentColor?: string | undefined;
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
+  iconDataUrl?: string | undefined;
   showBadge?: boolean;
   badgeText?: string | undefined;
   badgeContent?: "initials" | "none";
@@ -184,7 +186,17 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isAcpRegistry ? (
+      {props.driverKind === "api" ? (
+        props.iconDataUrl ? (
+          <img
+            src={props.iconDataUrl}
+            alt=""
+            className={cn("size-5 shrink-0 object-contain", iconClassName)}
+          />
+        ) : (
+          <ServerIcon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
+        )
+      ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
           className={cn("size-5 rounded-none bg-transparent", iconClassName)}
           fallbackClassName="size-full"

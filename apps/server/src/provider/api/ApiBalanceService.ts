@@ -1,0 +1,311 @@
+import {
+  ApiProviderError,
+  type ApiProviderBalanceResult,
+  type ApiProviderCheckBalanceInput,
+  type ApiProviderGetBalancesResult,
+  type ApiProviderPreset,
+  type ApiProviderRefreshModelsInput,
+  type ApiProviderRefreshModelsResult,
+} from "@t3tools/contracts/apiProvider";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ApiProviderSettings } from "@t3tools/contracts/settings";
+import { isSecretReference, settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as ManagedProviders from "../../policy/managedProviders.ts";
+import { resolveSettingsSecrets } from "../../secrets/settingsSecretValue.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as ProviderRegistry from "../ProviderRegistry.ts";
+import { probeApiBalance, redactApiKey } from "./apiBalanceProbe.ts";
+import * as ApiModelCatalogCache from "./ApiModelCatalogCache.ts";
+import { fetchApiModels, type ApiModelEntry } from "./apiModels.ts";
+import { API_PRESETS } from "./apiPresets.ts";
+
+const API_DRIVER_KIND = ProviderDriverKind.make("api");
+const MAX_RUNTIME_DETAIL_LENGTH = 240;
+const decodeApiProviderSettingsEffect = Schema.decodeEffect(ApiProviderSettings);
+const decodeApiProviderSettingsOption = Schema.decodeOption(ApiProviderSettings);
+
+interface CachedBalanceEntry {
+  readonly result: ApiProviderBalanceResult;
+  readonly settingsFingerprint: string;
+  readonly resolvedFingerprint?: string | undefined;
+}
+
+export class ApiBalanceService extends Context.Service<
+  ApiBalanceService,
+  {
+    readonly getBalances: () => Effect.Effect<ApiProviderGetBalancesResult, ApiProviderError>;
+    readonly checkBalance: (
+      input: ApiProviderCheckBalanceInput,
+    ) => Effect.Effect<ApiProviderBalanceResult, ApiProviderError>;
+    readonly refreshModels: (
+      input: ApiProviderRefreshModelsInput,
+    ) => Effect.Effect<ApiProviderRefreshModelsResult, ApiProviderError>;
+    readonly getCachedModels: (
+      instanceId: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<ApiModelEntry>>;
+    readonly recordRuntimeDepletion: (
+      instanceId: ProviderInstanceId,
+      detail?: string,
+    ) => Effect.Effect<void>;
+  }
+>()("t3/provider/api/ApiBalanceService") {}
+
+const make = Effect.gen(function* () {
+  const settingsService = yield* ServerSettings.ServerSettingsService;
+  const secrets = yield* SecretResolver.SecretResolver;
+  const http = yield* HttpClient.HttpClient;
+  const modelCatalogCache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+  // Optional so isolated unit tests do not have to construct the full provider registry.
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const balancesRef = yield* Ref.make<ReadonlyMap<ProviderInstanceId, CachedBalanceEntry>>(
+    new Map(),
+  );
+
+  const policyBlockedReason = () =>
+    ManagedProviders.disallowedDriverReason(settingsService.managedPolicy, API_DRIVER_KIND);
+
+  const readSettings = Effect.fn("ApiBalanceService.readSettings")(function* () {
+    return yield* settingsService.getSettings.pipe(
+      Effect.mapError(
+        (cause) => new ApiProviderError({ detail: "Could not read server settings.", cause }),
+      ),
+    );
+  });
+
+  const loadResolvedInstance = Effect.fn("ApiBalanceService.loadResolvedInstance")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const blocked = policyBlockedReason();
+    if (blocked !== undefined) {
+      return yield* new ApiProviderError({ detail: blocked });
+    }
+    const settings = yield* readSettings();
+    const entry = settings.providerInstances[instanceId];
+    if (entry === undefined || entry.driver !== "api") {
+      return yield* new ApiProviderError({ detail: "API provider instance was not found." });
+    }
+    const decodedResult = yield* decodeApiProviderSettingsEffect(entry.config ?? {}).pipe(
+      Effect.result,
+    );
+    if (decodedResult._tag === "Failure") {
+      return yield* new ApiProviderError({ detail: "Invalid API provider configuration." });
+    }
+    const decoded = decodedResult.success;
+    const resolved = yield* resolveSettingsSecrets(secrets, ApiProviderSettings, decoded);
+    const apiKey = settingsSecretLiteral(resolved.apiKey);
+    const missingKeyReason =
+      apiKey === ""
+        ? isSecretReference(resolved.apiKey)
+          ? "Could not read the API key from its secret provider."
+          : "No API key configured."
+        : undefined;
+    return {
+      decoded,
+      resolved,
+      apiKey,
+      missingKeyReason,
+      settingsFingerprint: ApiModelCatalogCache.apiProviderConfigFingerprint(decoded),
+      resolvedFingerprint: ApiModelCatalogCache.apiProviderConfigFingerprint(resolved),
+    };
+  });
+
+  const getBalances = Effect.fn("ApiBalanceService.getBalances")(function* () {
+    if (policyBlockedReason() !== undefined) {
+      return { balances: [] } satisfies ApiProviderGetBalancesResult;
+    }
+    const settings = yield* readSettings();
+    const cached = yield* Ref.get(balancesRef);
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const balances: Array<ApiProviderBalanceResult> = [];
+
+    for (const [rawId, entry] of Object.entries(settings.providerInstances)) {
+      if (entry.driver !== "api") continue;
+      const decoded = decodeApiProviderSettingsOption(entry.config ?? {});
+      if (Option.isNone(decoded)) continue;
+      const instanceId = ProviderInstanceId.make(rawId);
+      const preset = decoded.value.preset;
+      const currentFingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(decoded.value);
+      const existing = cached.get(instanceId);
+      if (existing !== undefined && existing.settingsFingerprint === currentFingerprint) {
+        balances.push(existing.result);
+      } else {
+        balances.push({
+          instanceId,
+          preset,
+          status: "unchecked",
+          checkedAt,
+          billingUrl: API_PRESETS[preset].billingUrl,
+          probeModel: API_PRESETS[preset].probeModel,
+        });
+      }
+    }
+    return { balances } satisfies ApiProviderGetBalancesResult;
+  });
+
+  const checkBalance = Effect.fn("ApiBalanceService.checkBalance")(function* (
+    input: ApiProviderCheckBalanceInput,
+  ) {
+    const { resolved, apiKey, missingKeyReason, settingsFingerprint, resolvedFingerprint } =
+      yield* loadResolvedInstance(input.instanceId);
+    if (input.forceRefresh !== true) {
+      const existing = (yield* Ref.get(balancesRef)).get(input.instanceId);
+      if (
+        existing !== undefined &&
+        existing.result.status !== "unchecked" &&
+        existing.settingsFingerprint === settingsFingerprint &&
+        (existing.resolvedFingerprint === undefined ||
+          existing.resolvedFingerprint === resolvedFingerprint)
+      ) {
+        return existing.result;
+      }
+    }
+
+    const preset = resolved.preset;
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const presetMeta = API_PRESETS[preset];
+
+    if (missingKeyReason !== undefined) {
+      const result: ApiProviderBalanceResult = {
+        instanceId: input.instanceId,
+        preset,
+        status: "invalid_key",
+        checkedAt,
+        detail: missingKeyReason,
+        billingUrl: presetMeta.billingUrl,
+        probeModel: presetMeta.probeModel,
+      };
+      yield* Ref.update(balancesRef, (current) =>
+        new Map(current).set(input.instanceId, {
+          result,
+          settingsFingerprint,
+          resolvedFingerprint,
+        }),
+      );
+      return result;
+    }
+
+    const classification = yield* probeApiBalance({
+      preset,
+      apiKey,
+      baseUrl: resolved.baseUrl || undefined,
+      extraHeaders: resolved.extraHeaders,
+      override: resolved.balanceCheckOverride,
+      probeModel: presetMeta.probeModel,
+    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+    const result: ApiProviderBalanceResult = {
+      instanceId: input.instanceId,
+      preset,
+      status: classification.status,
+      checkedAt,
+      billingUrl: presetMeta.billingUrl,
+      probeModel: presetMeta.probeModel,
+      ...(classification.tierHint ? { tierHint: classification.tierHint } : {}),
+      ...(classification.numericBalance ? { numericBalance: classification.numericBalance } : {}),
+    };
+    yield* Ref.update(balancesRef, (current) =>
+      new Map(current).set(input.instanceId, {
+        result,
+        settingsFingerprint,
+        resolvedFingerprint,
+      }),
+    );
+    return result;
+  });
+
+  const refreshModels = Effect.fn("ApiBalanceService.refreshModels")(function* (
+    input: ApiProviderRefreshModelsInput,
+  ) {
+    const { resolved, apiKey, missingKeyReason, resolvedFingerprint } = yield* loadResolvedInstance(
+      input.instanceId,
+    );
+    if (missingKeyReason !== undefined) {
+      return yield* new ApiProviderError({ detail: missingKeyReason });
+    }
+    const models = yield* fetchApiModels({
+      preset: resolved.preset,
+      apiKey,
+      baseUrl: resolved.baseUrl || undefined,
+      modelsEndpointOverride: resolved.modelsEndpointOverride || undefined,
+      extraHeaders: resolved.extraHeaders,
+      customModels: resolved.customModels,
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+      Effect.mapError((error) => new ApiProviderError({ detail: error.message })),
+    );
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    yield* modelCatalogCache.set(input.instanceId, resolvedFingerprint, models);
+    if (Option.isSome(providerRegistry)) {
+      yield* providerRegistry.value.refreshInstance(input.instanceId).pipe(Effect.ignore);
+    }
+    return {
+      instanceId: input.instanceId,
+      models: [...models],
+      checkedAt,
+    } satisfies ApiProviderRefreshModelsResult;
+  });
+
+  const getCachedModels = Effect.fn("ApiBalanceService.getCachedModels")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const loaded = yield* loadResolvedInstance(instanceId).pipe(Effect.orElseSucceed(() => null));
+    if (loaded === null) return [];
+    return yield* modelCatalogCache.get(instanceId, loaded.resolvedFingerprint);
+  });
+
+  const recordRuntimeDepletion = Effect.fn("ApiBalanceService.recordRuntimeDepletion")(function* (
+    instanceId: ProviderInstanceId,
+    detail?: string,
+  ) {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const entry = settings?.providerInstances[instanceId];
+    const decoded =
+      entry?.driver === "api"
+        ? Option.getOrUndefined(decodeApiProviderSettingsOption(entry.config ?? {}))
+        : undefined;
+    const existing = (yield* Ref.get(balancesRef)).get(instanceId);
+    const preset: ApiProviderPreset = decoded?.preset ?? existing?.result.preset ?? "openai";
+    const literalKey = decoded ? settingsSecretLiteral(decoded.apiKey) : "";
+    const sanitizedDetail = detail
+      ? redactApiKey(detail.trim(), literalKey).slice(0, MAX_RUNTIME_DETAIL_LENGTH)
+      : undefined;
+    const result: ApiProviderBalanceResult = {
+      instanceId,
+      preset,
+      status: "depleted",
+      checkedAt,
+      billingUrl: API_PRESETS[preset].billingUrl,
+      probeModel: API_PRESETS[preset].probeModel,
+      ...(sanitizedDetail ? { detail: sanitizedDetail } : {}),
+    };
+    const settingsFingerprint = decoded
+      ? ApiModelCatalogCache.apiProviderConfigFingerprint(decoded)
+      : (existing?.settingsFingerprint ?? "");
+    yield* Ref.update(balancesRef, (current) =>
+      new Map(current).set(instanceId, {
+        result,
+        settingsFingerprint,
+      }),
+    );
+  });
+
+  return ApiBalanceService.of({
+    getBalances,
+    checkBalance,
+    refreshModels,
+    getCachedModels,
+    recordRuntimeDepletion,
+  });
+});
+
+export const ApiBalanceServiceLive = Layer.effect(ApiBalanceService, make);
