@@ -138,7 +138,12 @@ function extractPairingUrlFromLog(logPath) {
   if (!fs.existsSync(resolved)) {
     throw new Error(`Log file not found: ${resolved}`);
   }
-  const raw = stripAnsi(fs.readFileSync(resolved, "utf8"));
+  const buf = fs.readFileSync(resolved);
+  const text =
+    buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe
+      ? buf.subarray(2).toString("utf16le")
+      : buf.toString("utf8");
+  const raw = stripAnsi(text);
   const preferredMatches = [
     ...raw.matchAll(
       /(?:pairingUrl|Pairing URL):\s*(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/pair#token=[^\s"'<>]+)/gi,
@@ -569,26 +574,31 @@ async function runUsageScenario(page, origin, outDir, timeoutMs, screenshots, as
       await page.waitForTimeout(150);
     }
     await checkChipButton.waitFor({ state: "visible", timeout: 2000 });
-    const chip = checkChipButton.locator("..");
+    const row = checkChipButton.locator("xpath=ancestor::*[@data-usage-api-provider][1]");
     assertCondition(
-      await chip.getByText(DUMMY_PROVIDER_NAME, { exact: true }).isVisible(),
-      "Usage Limits page renders UsageCreditsSection chip for API provider",
+      await row.getByText(DUMMY_PROVIDER_NAME, { exact: true }).isVisible(),
+      "Usage Limits page renders UsageCreditsSection row for API provider",
       assertions,
     );
     assertCondition(
-      await chip.getByText("API", { exact: true }).isVisible(),
-      "UsageCreditsSection chip renders 'API' badge",
+      await row.getByText("API", { exact: true }).isVisible(),
+      "UsageCreditsSection row renders 'API' badge",
       assertions,
     );
 
-    const creditsAboveLimits = await chip.evaluate((chipEl) => {
-      const creditsRow = chipEl.parentElement;
-      const limitsGrid = creditsRow?.parentElement;
-      return Boolean(limitsGrid && limitsGrid.firstElementChild === creditsRow);
+    const creditsBelowLimits = await row.evaluate((rowEl) => {
+      const section = rowEl.closest('[data-usage-api-providers="true"]');
+      const container = section?.parentElement;
+      return Boolean(
+        section &&
+        container &&
+        container.children.length >= 2 &&
+        container.firstElementChild !== section,
+      );
     });
     assertCondition(
-      creditsAboveLimits,
-      "UsageCreditsSection API chips render above subscription limits inside UsageLimitsSection",
+      creditsBelowLimits,
+      "UsageCreditsSection API providers card renders below subscription limits inside UsageLimitsSection",
       assertions,
     );
   } else {

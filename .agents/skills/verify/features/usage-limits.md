@@ -2,8 +2,8 @@
 
 The Usage page displays agent cost, token totals, and current subscription rate
 limits on `/usage`, gating local agent log inspection behind an explicit
-first-visit consent screen and showing configured API provider credit/status
-chips above subscription limits in the `Limits` view.
+first-visit consent screen and showing a full-width `API providers` status
+card below subscription limits in the `Limits` view.
 
 ## Sub-features
 
@@ -14,15 +14,17 @@ chips above subscription limits in the `Limits` view.
 - `usage-metric-switch` switches between `Cost`, `Tokens`, and `Limits` via the
   `Usage metric` segmented `ToggleGroup` on wide viewports (`@4xl/usage-header`)
   or the compact `Usage metric` `Select` on narrow viewports.
-- `usage-credits-chips` renders `UsageCreditsSection` directly above
-  `UsageLimitsPooled` on the `Limits` tab when the environment supports
-  `apiProviders`, the session has `AuthSettingsWriteScope`, and at least one
-  `driver: "api"` provider is configured.
-- `usage-credits-refresh` shows each API provider's icon, display name, `API`
-  badge, colored status indicator (`● Available`, `● Depleted`, `● Rate
-  limited`, `● Invalid key`, or `● Unchecked`), refresh trigger
-  (`Check <name> balance`), and `Add credit ↗` link when `Depleted` with a
-  billing URL.
+- `usage-credits-section` renders `UsageCreditsSection`
+  (`[data-usage-api-providers]`) below `UsageLimitsPooled` on the `Limits` tab
+  when the environment supports `apiProviders`, the session has
+  `AuthDiagnosticsReadScope`, and at least one `driver: "api"` provider is
+  configured.
+- `usage-credits-refresh` shows each API provider row
+  (`[data-usage-api-provider="<instanceId>"]`) with icon, display name, `API`
+  badge, preset/last-checked metadata, semantic colored status dot + label
+  (`Available`, `Depleted`, `Rate limited`, `Invalid key`, or `Unchecked`), and
+  refresh trigger (`Check <name> balance`, disabled without
+  `AuthSettingsWriteScope`).
 
 ## How to get to it (user POV)
 
@@ -37,14 +39,14 @@ Preconditions:
 
 - An isolated T3 Code dev instance is running via
   `vp run dev --home-dir <scratchDir> --no-seed` and paired in Playwright.
-- To observe `UsageCreditsSection` chips, at least one `driver: "api"` provider
+- To observe `UsageCreditsSection` rows, at least one `driver: "api"` provider
   exists (for example `Smoke Test OpenAI API` created by `api-provider-crud`).
 
 - **Automated smoke pass.** Run:
   `node .agents/skills/verify/scripts/smoke-capture.mjs --log <scratchDir>/dev-runner.log --out-dir <evidenceDir> --scenarios api-provider-crud,usage`.
   Handles the consent screen if shown (`06-usage-consent.png`), switches to
-  `Limits`, verifies the API chip sits above limits, and captures
-  `07-usage-limits.png`.
+  `Limits`, verifies the full-width `API providers` card sits below limits, and
+  captures `07-usage-limits.png`.
 - **Handle first-visit consent screen.** Navigate to `/usage` and wait for
   heading `Usage`. Race visibility of heading `Show agent usage?` against
   `[aria-label="Usage metric"]`.
@@ -55,11 +57,12 @@ Preconditions:
   inside `[aria-label="Usage metric"]`. On narrow viewports (`< 896px` header
   container), click `[data-slot="select-trigger"][aria-label="Usage metric"]`
   and pick option `Limits`.
-- **Verify API status chip above limits.** Locate button
-  `Check Smoke Test OpenAI API balance`, inspect its parent chip element, and
-  assert it renders `Smoke Test OpenAI API`, badge `API`, and status text
-  (`● Unchecked` before probing). Confirm the `UsageCreditsSection` wrapper is
-  the first child of the `UsageLimitsSection` grid above `UsageLimitsPooled`.
+- **Verify full-width API providers card below limits.** Locate button
+  `Check Smoke Test OpenAI API balance`, resolve its ancestor
+  `[data-usage-api-provider]` row, and assert it renders `Smoke Test OpenAI API`,
+  badge `API`, and status text (`Unchecked` before probing). Confirm the
+  `[data-usage-api-providers]` section renders below `UsageLimitsPooled` inside
+  `UsageLimitsSection`.
 - **Capture settled state.** Save `07-usage-limits.png` and verify `0` console
   and `0` page errors.
 
@@ -71,8 +74,10 @@ Preconditions:
   so smoke runs should click `Don't allow` unless specifically testing usage
   ingestion.
 - `UsageCreditsSection` returns `null` when zero `driver: "api"` providers are
-  configured or when the session lacks `AuthSettingsWriteScope`. Running
-  `--scenarios usage` alone against a clean empty DB will not show API chips.
+  configured or when the session lacks `AuthDiagnosticsReadScope`. Running
+  `--scenarios usage` alone against a clean empty DB will not show the API
+  providers card. Without `AuthSettingsWriteScope`, rows still render but the
+  `Check balance` button is disabled.
 - Clicking `Check <name> balance` invokes a live balance probe against the
   provider's endpoint; do not click it with a fake dummy key during offline
   smoke tests.

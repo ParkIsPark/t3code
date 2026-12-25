@@ -435,11 +435,15 @@ export function UsageLimitsSection({
     }),
   );
   return (
-    <div className="grid gap-3">
-      {[...selected.keys()].map((id) => (
-        <UsageCreditsSection key={id} environmentId={id} />
-      ))}
+    <div className="flex flex-col gap-8">
       <UsageLimitsPooled presentations={selected} now={now} />
+      {[...selected].map(([id, presentation]) => (
+        <UsageCreditsSection
+          key={id}
+          environmentId={id}
+          environmentLabel={selected.size > 1 ? presentation.entry.target.label : undefined}
+        />
+      ))}
     </div>
   );
 }

@@ -175,9 +175,11 @@ node .agents/skills/verify/scripts/smoke-capture.mjs \
   - First-visit consent prompt: heading `Show agent usage?`, buttons
     `Don't allow` and `Allow`.
   - Metric selector: `Usage metric` toggle group / select -> `Limits`.
-  - API credits strip (`UsageCreditsSection`): renders above `UsageLimitsPooled`
-    with provider name, `API` badge, status indicator, and button
-    `Check <name> balance`.
+  - API providers section (`UsageCreditsSection`, `[data-usage-api-providers]`):
+    renders below `UsageLimitsPooled` as a full-width card with section heading
+    `API providers`, one row per configured API provider
+    (`[data-usage-api-provider="<instanceId>"]`), provider name, `API` badge,
+    status indicator, and button `Check <name> balance`.
 - **Chat model picker (`/`):**
   - Empty-DB entry: dismiss `/welcome` (`Start` or `Start without an agent`),
     then click `Start without a project` to open a scratch draft composer.
@@ -211,8 +213,8 @@ which **must be outside `<scratchDir>`** so cleanup never deletes evidence.
 - `05-providers-with-api-badges.png` — subscription vs API separation and
   `Subscription`/`API` badge placement in list vs editor.
 - `06-usage-consent.png` — `/usage` consent screen (when shown on a fresh DB).
-- `07-usage-limits.png` — `/usage` `Limits` view with `UsageCreditsSection` API
-  status chip above subscription limits.
+- `07-usage-limits.png` — `/usage` `Limits` view with full-width
+  `UsageCreditsSection` (`API providers`) card below subscription limits.
 - `08-model-picker-open.png` — open chat model picker popover with provider
   sidebar (`API` badge and custom icon).
 - `09-model-picker-api-selected.png` — model picker switched to the API
