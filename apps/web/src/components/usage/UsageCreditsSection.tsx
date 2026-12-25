@@ -100,7 +100,9 @@ function UsageCredits({
                   environmentId,
                   input: { instanceId: ProviderInstanceId.make(id), forceRefresh: true },
                 }).then((result) => {
-                  if (result._tag === "Success") appAtomRegistry.refresh(query);
+                  if (result._tag === "Success") {
+                    serverEnvironment.refreshApiProviderBalances(appAtomRegistry, environmentId);
+                  }
                 })
               }
             >

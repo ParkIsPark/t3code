@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { ApiProviderBalanceResult } from "@t3tools/contracts/apiProvider";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ProviderDriverKind,
@@ -211,9 +212,16 @@ function ApiProviderRow({
   const [models, setModels] = useState<ReadonlyArray<{ slug: string; name: string }> | null>(null);
   const [newModel, setNewModel] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const balance = AsyncResult.isSuccess(result)
+  const [checking, setChecking] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [checkedBalance, setCheckedBalance] = useState<ApiProviderBalanceResult | null>(null);
+  const queryBalance = AsyncResult.isSuccess(result)
     ? result.value.balances.find((value) => value.instanceId === provider.id)
     : undefined;
+  const balance =
+    checkedBalance && (!queryBalance || checkedBalance.checkedAt >= queryBalance.checkedAt)
+      ? checkedBalance
+      : queryBalance;
   const status = balance?.status ?? "unchecked";
   const statusLabel =
     status === "available"
@@ -305,35 +313,46 @@ function ApiProviderRow({
             <Button
               size="xs"
               variant="outline"
-              disabled={readOnly}
-              onClick={() =>
+              disabled={readOnly || checking}
+              onClick={() => {
+                setChecking(true);
+                setError(null);
                 void check({
                   environmentId,
                   input: { instanceId: provider.id, forceRefresh: true },
-                }).then((outcome) => {
-                  if (outcome._tag === "Success") appAtomRegistry.refresh(query);
-                  else setError(gt`Balance check failed.`);
                 })
-              }
+                  .then((outcome) => {
+                    if (outcome._tag === "Success") {
+                      setCheckedBalance(outcome.value);
+                      serverEnvironment.refreshApiProviderBalances(appAtomRegistry, environmentId);
+                    } else {
+                      setError(gt`Balance check failed.`);
+                    }
+                  })
+                  .finally(() => setChecking(false));
+              }}
             >
-              <T>Check balance</T>
+              {checking ? gt`Checking...` : gt`Check balance`}
             </Button>
             <Button
               size="xs"
               variant="outline"
-              disabled={readOnly}
-              onClick={() =>
-                void fetchModels({ environmentId, input: { instanceId: provider.id } }).then(
-                  (outcome) => {
+              disabled={readOnly || fetching}
+              onClick={() => {
+                setFetching(true);
+                setError(null);
+                void fetchModels({ environmentId, input: { instanceId: provider.id } })
+                  .then((outcome) => {
                     if (outcome._tag === "Success") {
                       setModels(outcome.value.models);
-                      setError(null);
-                    } else setError(gt`Could not fetch models.`);
-                  },
-                )
-              }
+                    } else {
+                      setError(gt`Could not fetch models.`);
+                    }
+                  })
+                  .finally(() => setFetching(false));
+              }}
             >
-              <T>Fetch models</T>
+              {fetching ? gt`Fetching...` : gt`Fetch models`}
             </Button>
             {balance?.status === "depleted" && balance.billingUrl ? (
               <a href={balance.billingUrl} target="_blank" rel="noreferrer" className="underline">
@@ -366,33 +385,56 @@ function ApiProviderRow({
             </span>
           ) : null}
           {models ? (
-            <details>
-              <summary>{gt`${{ count: models.length }} models`}</summary>
-              <div className="grid gap-2">
-                {models.map((model) => (
-                  <label key={model.slug} className="grid gap-1">
-                    {model.name}
-                    <Input
-                      disabled={readOnly}
-                      aria-label={gt`Note for ${{ model: model.name }}`}
-                      value={
-                        noteDrafts[model.slug] ??
-                        provider.config.modelNotes.find((entry) => entry.modelId === model.slug)
-                          ?.note ??
-                        ""
-                      }
-                      onChange={(event) =>
-                        setNoteDrafts((drafts) => ({ ...drafts, [model.slug]: event.target.value }))
-                      }
-                      onBlur={(event) => {
-                        const note = event.target.value.trim();
-                        updateConfig((config) => withNotes(config, { [model.slug]: note }));
-                      }}
-                    />
-                  </label>
-                ))}
-                <div className="flex gap-2">
+            <details className="rounded-md border p-2.5">
+              <summary className="cursor-pointer text-xs font-medium">
+                {gt`${{ count: models.length }} models`}
+              </summary>
+              <div className="mt-2 grid gap-2">
+                <p className="text-xs text-muted-foreground">
+                  <T>Optional notes per model (helps you remember each model's role).</T>
+                </p>
+                <div className="grid max-h-64 gap-1.5 overflow-y-auto pe-1">
+                  {models.map((model) => (
+                    <div
+                      key={model.slug}
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium">{model.name}</div>
+                        {model.name !== model.slug ? (
+                          <div className="truncate font-mono text-2xs text-muted-foreground">
+                            {model.slug}
+                          </div>
+                        ) : null}
+                      </div>
+                      <Input
+                        size="sm"
+                        disabled={readOnly}
+                        aria-label={gt`Note for ${{ model: model.name }}`}
+                        placeholder={gt`Note (e.g. fast, cheap)`}
+                        value={
+                          noteDrafts[model.slug] ??
+                          provider.config.modelNotes.find((entry) => entry.modelId === model.slug)
+                            ?.note ??
+                          ""
+                        }
+                        onChange={(event) =>
+                          setNoteDrafts((drafts) => ({
+                            ...drafts,
+                            [model.slug]: event.target.value,
+                          }))
+                        }
+                        onBlur={(event) => {
+                          const note = event.target.value.trim();
+                          updateConfig((config) => withNotes(config, { [model.slug]: note }));
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-2 border-t pt-2">
                   <Input
+                    size="sm"
                     value={newModel}
                     onChange={(event) => setNewModel(event.target.value)}
                     placeholder={gt`Model ID`}
@@ -535,7 +577,7 @@ export function ApiProviderDialog({
       },
     });
     if (outcome._tag === "Success") {
-      appAtomRegistry.refresh(serverEnvironment.apiProviderBalances({ environmentId, input: {} }));
+      serverEnvironment.refreshApiProviderBalances(appAtomRegistry, environmentId);
       if (!existing) onCreated?.(id);
       onClose();
     } else setError(gt`Could not save provider.`);

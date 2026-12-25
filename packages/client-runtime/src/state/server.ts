@@ -1060,6 +1060,7 @@ export function createServerEnvironmentAtoms<R, E>(
   const updateScheduler = createAtomCommandScheduler();
   // A manual Refresh holds its own query's reads until new rates land, then forces them past the
   // server's scan reuse until it settles. Reads of other windows or registries are untouched.
+  const apiProviderBalanceRevision = Atom.family((_environmentId: EnvironmentId) => Atom.make(0));
   const usageRefreshes = new WeakMap<
     AtomRegistry.AtomRegistry,
     Map<string, { readonly ready: Deferred.Deferred<boolean>; readonly done: Promise<void> }>
@@ -1785,9 +1786,17 @@ export function createServerEnvironmentAtoms<R, E>(
     apiProviderBalances: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:server:api-provider-balances",
       staleTimeMs: 60_000,
+      refreshTrigger: ({ environmentId }) => apiProviderBalanceRevision(environmentId),
       execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverGetApiProviderBalances>) =>
-        requestGuarded(WS_METHODS.serverGetApiProviderBalances, input),
+        request(WS_METHODS.serverGetApiProviderBalances, input),
     }),
+    refreshApiProviderBalances(
+      registry: AtomRegistry.AtomRegistry,
+      environmentId: EnvironmentId,
+    ): void {
+      const revision = apiProviderBalanceRevision(environmentId);
+      registry.set(revision, registry.get(revision) + 1);
+    },
     usageSummary: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:server:usage-summary",
       persistence: usageSummaryPersistence,
