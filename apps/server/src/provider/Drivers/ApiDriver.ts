@@ -43,6 +43,7 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { readCustomModelEntries } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -52,6 +53,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import * as ApiModelCatalogCache from "../api/ApiModelCatalogCache.ts";
+import { isRuntimeDepletionMessage } from "../api/apiBalanceProbe.ts";
 import {
   formatCliArgs,
   isExcludedApiCredentialEnvKey,
@@ -325,9 +327,36 @@ export function stampApiAdapterEvent(
   }
 }
 
+type RuntimeFailureHandler = (message: string) => Effect.Effect<void>;
+
+export function makeApiRuntimeFailureHandler(
+  cache: ApiModelCatalogCache.ApiModelCatalogCache["Service"],
+  instanceId: ProviderInstance["instanceId"],
+  config: ApiProviderSettings,
+): RuntimeFailureHandler {
+  return Effect.fn("ApiDriver.recordRuntimeFailure")(function* (message: string) {
+    if (
+      !isRuntimeDepletionMessage(
+        config.preset,
+        message,
+        config.balanceCheckOverride?.depletedKeywords,
+      )
+    ) {
+      return;
+    }
+    yield* cache.recordDepletion(instanceId, {
+      fingerprint: ApiModelCatalogCache.apiProviderConfigFingerprint(config),
+      checkedAt: DateTime.formatIso(yield* DateTime.now),
+      // Diagnostics readers must never receive provider text, which may echo prompts or credentials.
+      detail: "Credit balance depleted during turn.",
+    });
+  });
+}
+
 export function wrapApiSessionRuntime(
   runtime: ProviderAdapterSessionRuntime,
   delegateDriver: ProviderDriverKind,
+  onRuntimeFailure?: RuntimeFailureHandler,
 ): ProviderAdapterSessionRuntime {
   const toDelegateThread = (thread: OrchestrationV2ProviderThread) =>
     rewriteProviderThread(thread, DRIVER_KIND, delegateDriver);
@@ -347,7 +376,18 @@ export function wrapApiSessionRuntime(
     ) {
       originalTurnItems.set(stamped.turnItem, event.turnItem);
     }
-    return stamped;
+    const message =
+      event.type === "turn.terminal" && event.status === "failed"
+        ? event.failure.message
+        : event.type === "turn_item.updated" && event.turnItem.type === "error"
+          ? event.turnItem.failure.message
+          : undefined;
+    if (!onRuntimeFailure || message === undefined) return Effect.succeed(stamped);
+    return Effect.suspend(() => onRuntimeFailure(message)).pipe(
+      Effect.ignore,
+      Effect.ignoreCause,
+      Effect.as(stamped),
+    );
   };
 
   return {
@@ -356,7 +396,7 @@ export function wrapApiSessionRuntime(
     get providerSession() {
       return rewriteProviderSession(runtime.providerSession, delegateDriver, DRIVER_KIND);
     },
-    events: runtime.events.pipe(Stream.map(toApiEvent)),
+    events: runtime.events.pipe(Stream.mapEffect(toApiEvent)),
     ...(runtime.onTurnItemDelivered
       ? {
           onTurnItemDelivered: (item) =>
@@ -371,7 +411,7 @@ export function wrapApiSessionRuntime(
             ).pipe(
               Effect.map((subscription) => ({
                 ...subscription,
-                events: subscription.events.pipe(Stream.map(toApiEvent)),
+                events: subscription.events.pipe(Stream.mapEffect(toApiEvent)),
               })),
             ),
         }
@@ -632,10 +672,11 @@ export function wrapApiSessionRuntime(
   };
 }
 
-function wrapApiOrchestrationAdapter(
+export function wrapApiOrchestrationAdapter(
   adapter: ProviderAdapter["Service"],
   delegateDriver: ProviderDriverKind,
   apiKey: string,
+  onRuntimeFailure?: RuntimeFailureHandler,
 ): ProviderAdapter["Service"] {
   return {
     ...adapter,
@@ -646,6 +687,7 @@ function wrapApiOrchestrationAdapter(
             new ProviderAdapterOpenSessionError({
               driver: DRIVER_KIND,
               providerSessionId: input.providerSessionId,
+              requiresSignIn: true,
               cause: MISSING_API_KEY_MESSAGE,
             }),
           )
@@ -662,7 +704,11 @@ function wrapApiOrchestrationAdapter(
                     ),
                   }),
             })
-            .pipe(Effect.map((runtime) => wrapApiSessionRuntime(runtime, delegateDriver))),
+            .pipe(
+              Effect.map((runtime) =>
+                wrapApiSessionRuntime(runtime, delegateDriver, onRuntimeFailure),
+              ),
+            ),
   };
 }
 
@@ -994,6 +1040,7 @@ export const ApiDriver: ProviderDriver<ApiProviderSettings, ApiDriverEnv> = {
         delegated.orchestrationAdapter,
         delegated.driverKind,
         apiKey,
+        makeApiRuntimeFailureHandler(modelCatalogCache, instanceId, config),
       ),
       textGeneration: apiKey ? delegated.textGeneration : missingKeyTextGeneration(),
       ...(delegated.investigatesCheckout === undefined

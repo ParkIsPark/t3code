@@ -393,11 +393,6 @@ function ApiProviderRow({
             >
               {fetching ? gt`Fetching...` : gt`Fetch models`}
             </Button>
-            {balance?.status === "depleted" && balance.billingUrl ? (
-              <a href={balance.billingUrl} target="_blank" rel="noreferrer" className="underline">
-                <T>Add credit</T> ↗
-              </a>
-            ) : null}
             {!readOnly ? (
               <>
                 <Button

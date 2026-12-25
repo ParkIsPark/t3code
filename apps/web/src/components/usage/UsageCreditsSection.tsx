@@ -6,7 +6,7 @@ import { ApiProviderSettings } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { T, useGT } from "gt-react";
+import { useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -108,11 +108,6 @@ function UsageCredits({
             >
               <RefreshCwIcon />
             </Button>
-            {status === "depleted" && balance?.billingUrl ? (
-              <a className="underline" href={balance.billingUrl} target="_blank" rel="noreferrer">
-                <T>Add credit</T> ↗
-              </a>
-            ) : null}
           </div>
         );
       })}

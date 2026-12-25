@@ -25,6 +25,32 @@ export function redactApiKey(text: string, apiKey: string): string {
   return text.replaceAll(trimmed, "[REDACTED]");
 }
 
+const DEPLETION_PATTERNS = {
+  openai: /insufficient_quota|credit_balance_exhausted|billing_hard_limit/i,
+  anthropic: /credit balance is too low|insufficient credit/i,
+  gemini: /prepayment credits are depleted/i,
+} satisfies Record<ApiProviderPreset, RegExp>;
+
+function matchesDepletionKeyword(message: string, keywords?: ReadonlyArray<string>) {
+  if (!keywords?.length) return false;
+  const lower = message.toLowerCase();
+  return keywords.some((word) => word.trim() !== "" && lower.includes(word.trim().toLowerCase()));
+}
+
+export function isRuntimeDepletionMessage(
+  preset: ApiProviderPreset,
+  message: string,
+  depletedKeywords?: ReadonlyArray<string>,
+): boolean {
+  return (
+    matchesDepletionKeyword(message, depletedKeywords) || DEPLETION_PATTERNS[preset].test(message)
+  );
+}
+
+export function runtimeDepletionDetail(message: string, apiKey: string) {
+  return redactApiKey(message.trim(), apiKey).slice(0, 240).trimEnd();
+}
+
 export function classifyApiBalanceResponse(
   preset: ApiProviderPreset,
   status: number,
@@ -59,24 +85,15 @@ export function classifyApiBalanceResponse(
     }
     return { status: "available" };
   }
-  if (override?.depletedKeywords?.some((word) => body.includes(word.toLowerCase()))) {
-    return { status: "depleted" };
-  }
+  const checkMessage =
+    preset === "gemini" ||
+    (preset === "openai" && status === 429) ||
+    (preset === "anthropic" && status === 400);
   if (
-    preset === "openai" &&
-    status === 429 &&
-    /insufficient_quota|credit_balance_exhausted|billing_hard_limit/.test(body)
+    matchesDepletionKeyword(body, override?.depletedKeywords) ||
+    (preset === "gemini" && status === 402) ||
+    (checkMessage && DEPLETION_PATTERNS[preset].test(body))
   ) {
-    return { status: "depleted" };
-  }
-  if (
-    preset === "anthropic" &&
-    status === 400 &&
-    /credit balance is too low|insufficient credit/.test(body)
-  ) {
-    return { status: "depleted" };
-  }
-  if (preset === "gemini" && (status === 402 || body.includes("prepayment credits are depleted"))) {
     return { status: "depleted" };
   }
   if (status === 429) {

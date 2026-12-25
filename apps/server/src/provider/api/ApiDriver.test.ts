@@ -22,23 +22,73 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import { ApiProviderSettings } from "@t3tools/contracts/settings";
+import {
+  ProviderAdapterOpenSessionError,
+  type ProviderAdapterEvent,
+  type ProviderAdapterSessionRuntime,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe } from "vite-plus/test";
+import { makeProviderSession } from "../../../testkit/PersistenceFixtures.ts";
 import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import {
   ApiDriver,
   buildApiProviderModels,
+  makeApiRuntimeFailureHandler,
   stampApiAdapterEvent,
   stampApiProviderSnapshot,
+  wrapApiOrchestrationAdapter,
   wrapApiSessionRuntime,
 } from "../Drivers/ApiDriver.ts";
+import * as ApiModelCatalogCache from "./ApiModelCatalogCache.ts";
 
 const INSTANCE_ID = ProviderInstanceId.make("api-openai-1");
 const API_DRIVER = ProviderDriverKind.make("api");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const decodeApiSettings = Schema.decodeEffect(ApiProviderSettings);
+
+const failedTurn = (message: string): ProviderAdapterEvent => ({
+  type: "turn.terminal",
+  driver: CLAUDE_DRIVER,
+  providerThreadId: ProviderThreadId.make("pt"),
+  providerTurnId: ProviderTurnId.make("turn"),
+  runOrdinal: PositiveInt.make(1),
+  failureItemOrdinal: PositiveInt.make(1),
+  status: "failed",
+  threadDisposition: "reusable",
+  failure: { class: "provider_error", message, code: null, retryable: false },
+});
+
+function eventRuntime(
+  providerSession: OrchestrationV2ProviderSession,
+  events: ReadonlyArray<ProviderAdapterEvent>,
+): ProviderAdapterSessionRuntime {
+  return {
+    instanceId: providerSession.providerInstanceId,
+    driver: providerSession.driver,
+    providerSessionId: providerSession.id,
+    providerSession,
+    events: Stream.fromIterable(events),
+    subscribeEvents: (accept) =>
+      Effect.succeed({
+        events: Stream.fromIterable(accept ? events.filter(accept) : events),
+        close: Effect.void,
+      }),
+    ensureThread: () => Effect.die("unused"),
+    resumeThread: () => Effect.die("unused"),
+    startTurn: () => Effect.void,
+    steerTurn: () => Effect.void,
+    interruptTurn: () => Effect.void,
+    respondToRuntimeRequest: () => Effect.void,
+    readThreadSnapshot: () => Effect.die("unused"),
+    rollbackThread: () => Effect.die("unused"),
+    forkThread: () => Effect.die("unused"),
+  };
+}
 
 const makeRawSnapshot = (overrides?: Partial<ServerProvider>): ServerProvider => ({
   instanceId: INSTANCE_ID,
@@ -60,6 +110,125 @@ const makeRawSnapshot = (overrides?: Partial<ServerProvider>): ServerProvider =>
 });
 
 describe("ApiDriver", () => {
+  it.effect(
+    "requires sign-in without a key and records only runtime credit failures with a key",
+    () =>
+      Effect.gen(function* () {
+        const cache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+        const apiKey = "sk-runtime-test";
+        const config = yield* decodeApiSettings({
+          preset: "anthropic",
+          apiKey,
+          extraHeaders: [{ key: "X-Tenant", value: "private-tenant" }],
+        });
+        const fingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(config);
+        const now = yield* DateTime.now;
+        const session = makeProviderSession(ProviderSessionId.make("api-session"), now, {
+          driver: CLAUDE_DRIVER,
+          providerInstanceId: INSTANCE_ID,
+        });
+        const input = {
+          threadId: ThreadId.make("thread"),
+          providerSessionId: session.id,
+          modelSelection: { instanceId: INSTANCE_ID, model: "claude-test" },
+          runtimePolicy: {
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: "/repo",
+          },
+        } as const;
+        const adapter = {
+          instanceId: INSTANCE_ID,
+          driver: CLAUDE_DRIVER,
+          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
+          planSelectionTransition: () => Effect.die("unused"),
+          openSession: () =>
+            Effect.succeed(
+              eventRuntime(session, [
+                failedTurn("404 model_not_found"),
+                failedTurn(
+                  "Credit balance is too low for " + apiKey + " private-tenant private prompt",
+                ),
+              ]),
+            ),
+        };
+        const missing = yield* wrapApiOrchestrationAdapter(adapter, CLAUDE_DRIVER, "")
+          .openSession(input)
+          .pipe(Effect.flip);
+        expect(missing).toBeInstanceOf(ProviderAdapterOpenSessionError);
+        expect(missing).toMatchObject({ requiresSignIn: true, driver: API_DRIVER });
+        const runtime = yield* wrapApiOrchestrationAdapter(
+          adapter,
+          CLAUDE_DRIVER,
+          apiKey,
+          makeApiRuntimeFailureHandler(cache, INSTANCE_ID, config),
+        ).openSession(input);
+        yield* runtime.events.pipe(Stream.take(1), Stream.runDrain);
+        expect(yield* cache.getDepletion(INSTANCE_ID, fingerprint)).toBeUndefined();
+        yield* Stream.runDrain(runtime.events);
+        expect(yield* cache.getDepletion(INSTANCE_ID, fingerprint)).toEqual({
+          fingerprint,
+          checkedAt: DateTime.formatIso(now),
+          detail: "Credit balance depleted during turn.",
+        });
+      }).pipe(Effect.provide(ApiModelCatalogCache.layer)),
+  );
+
+  it.effect(
+    "observes only accepted subscription errors and keeps delivering if the hook fails",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const session = makeProviderSession(ProviderSessionId.make("api-session"), now, {
+          driver: CLAUDE_DRIVER,
+          providerInstanceId: INSTANCE_ID,
+        });
+        const failures: string[] = [];
+        const subscribed = wrapApiSessionRuntime(
+          eventRuntime(session, [
+            failedTurn("filtered"),
+            {
+              type: "turn_item.updated",
+              driver: CLAUDE_DRIVER,
+              turnItem: {
+                id: TurnItemId.make("error"),
+                threadId: ThreadId.make("thread"),
+                runId: null,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: PositiveInt.make(1),
+                status: "failed",
+                title: null,
+                type: "error",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                failure: {
+                  class: "provider_error",
+                  message: "Insufficient credit",
+                  code: null,
+                  retryable: false,
+                },
+              },
+            },
+          ]),
+          CLAUDE_DRIVER,
+          (message) => {
+            failures.push(message);
+            return Effect.die("hook failure");
+          },
+        );
+        const subscription = yield* subscribed.subscribeEvents!(
+          (event) => event.driver === API_DRIVER && event.type === "turn_item.updated",
+        );
+        expect(yield* Stream.runCollect(subscription.events)).toHaveLength(1);
+        expect(failures).toEqual(["Insufficient credit"]);
+      }),
+  );
+
   it("declares multi-instance api driver metadata without a default instance", () => {
     expect(ApiDriver.driverKind).toBe(API_DRIVER);
     expect(ApiDriver.metadata).toEqual({
@@ -481,13 +650,7 @@ describe("ApiDriver", () => {
         };
 
         const delegateRuntime: ProviderAdapterSessionRuntime = {
-          instanceId: INSTANCE_ID,
-          driver: CODEX_DRIVER,
-          providerSessionId: currentSession.id,
-          get providerSession() {
-            return currentSession;
-          },
-          events: Stream.fromIterable([
+          ...eventRuntime(currentSession, [
             {
               type: "turn_item.updated" as const,
               driver: CODEX_DRIVER,
@@ -499,18 +662,12 @@ describe("ApiDriver", () => {
               turnItem: rewrittenItem,
             },
           ]),
+          get providerSession() {
+            return currentSession;
+          },
           onTurnItemDelivered: (item) => {
             delivered.push(item);
           },
-          ensureThread: () => Effect.die("unused"),
-          resumeThread: () => Effect.die("unused"),
-          startTurn: () => Effect.void,
-          steerTurn: () => Effect.void,
-          interruptTurn: () => Effect.void,
-          respondToRuntimeRequest: () => Effect.void,
-          readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: () => Effect.die("unused"),
-          forkThread: () => Effect.die("unused"),
         };
 
         const wrapped = wrapApiSessionRuntime(delegateRuntime, CODEX_DRIVER);

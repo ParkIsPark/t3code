@@ -1,3 +1,4 @@
+import type { IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ApiProviderSettings } from "@t3tools/contracts/settings";
@@ -49,6 +50,12 @@ interface CachedModelCatalogEntry {
   readonly models: ReadonlyArray<ApiModelEntry>;
 }
 
+export interface ApiRuntimeDepletionEntry {
+  readonly fingerprint: string;
+  readonly checkedAt: IsoDateTime;
+  readonly detail?: string | undefined;
+}
+
 /** Standalone cache shared by ApiDriver and ApiBalanceService so their layers stay acyclic. */
 export class ApiModelCatalogCache extends Context.Service<
   ApiModelCatalogCache,
@@ -61,6 +68,20 @@ export class ApiModelCatalogCache extends Context.Service<
       instanceId: ProviderInstanceId,
       fingerprint: string,
       models: ReadonlyArray<ApiModelEntry>,
+    ) => Effect.Effect<void>;
+    readonly recordDepletion: (
+      instanceId: ProviderInstanceId,
+      entry: ApiRuntimeDepletionEntry,
+    ) => Effect.Effect<void>;
+    readonly hasDepletion: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
+    readonly getDepletion: (
+      instanceId: ProviderInstanceId,
+      fingerprint: string,
+    ) => Effect.Effect<ApiRuntimeDepletionEntry | undefined>;
+    readonly clearDepletion: (
+      instanceId: ProviderInstanceId,
+      fingerprint: string,
+      expected?: ApiRuntimeDepletionEntry,
     ) => Effect.Effect<void>;
   }
 >()("t3/provider/api/ApiModelCatalogCache") {}
@@ -88,7 +109,60 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return ApiModelCatalogCache.of({ get, set });
+  const depletions = yield* Ref.make<
+    ReadonlyMap<ProviderInstanceId, ReadonlyMap<string, ApiRuntimeDepletionEntry>>
+  >(new Map());
+
+  const recordDepletion = Effect.fn("ApiModelCatalogCache.recordDepletion")(function* (
+    instanceId: ProviderInstanceId,
+    entry: ApiRuntimeDepletionEntry,
+  ) {
+    yield* Ref.update(depletions, (current) => {
+      const entries = new Map(current.get(instanceId));
+      entries.set(entry.fingerprint, entry);
+      return new Map(current).set(instanceId, entries);
+    });
+  });
+
+  const hasDepletion = Effect.fn("ApiModelCatalogCache.hasDepletion")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    return (yield* Ref.get(depletions)).has(instanceId);
+  });
+
+  const getDepletion = Effect.fn("ApiModelCatalogCache.getDepletion")(function* (
+    instanceId: ProviderInstanceId,
+    fingerprint: string,
+  ) {
+    return (yield* Ref.get(depletions)).get(instanceId)?.get(fingerprint);
+  });
+
+  const clearDepletion = Effect.fn("ApiModelCatalogCache.clearDepletion")(function* (
+    instanceId: ProviderInstanceId,
+    fingerprint: string,
+    expected?: ApiRuntimeDepletionEntry,
+  ) {
+    yield* Ref.update(depletions, (current) => {
+      const entries = current.get(instanceId);
+      if (!entries?.has(fingerprint) || (expected && entries.get(fingerprint) !== expected))
+        return current;
+      const next = new Map(current);
+      const remaining = new Map(entries);
+      remaining.delete(fingerprint);
+      if (remaining.size === 0) next.delete(instanceId);
+      else next.set(instanceId, remaining);
+      return next;
+    });
+  });
+
+  return ApiModelCatalogCache.of({
+    get,
+    set,
+    recordDepletion,
+    hasDepletion,
+    getDepletion,
+    clearDepletion,
+  });
 });
 
 export const layer = Layer.effect(ApiModelCatalogCache, make);

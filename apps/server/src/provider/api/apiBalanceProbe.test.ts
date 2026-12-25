@@ -4,10 +4,26 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe } from "vite-plus/test";
-import { classifyApiBalanceResponse, probeApiBalance, redactApiKey } from "./apiBalanceProbe.ts";
+import {
+  classifyApiBalanceResponse,
+  isRuntimeDepletionMessage,
+  probeApiBalance,
+  redactApiKey,
+} from "./apiBalanceProbe.ts";
 import { fetchApiModels } from "./apiModels.ts";
 
 describe("API balance probes", () => {
+  it("matches provider-specific credit failures and configured keywords without HTTP status", () => {
+    expect(isRuntimeDepletionMessage("openai", "Error: CREDIT_BALANCE_EXHAUSTED")).toBe(true);
+    expect(isRuntimeDepletionMessage("anthropic", "Insufficient credit for this request")).toBe(
+      true,
+    );
+    expect(isRuntimeDepletionMessage("gemini", "Prepayment credits are depleted")).toBe(true);
+    expect(isRuntimeDepletionMessage("openai", "Proxy: No funds", ["NO FUNDS"])).toBe(true);
+    expect(isRuntimeDepletionMessage("gemini", "insufficient_quota", [" "])).toBe(false);
+    expect(isRuntimeDepletionMessage("openai", "429 rate limit exceeded")).toBe(false);
+  });
+
   it.each(["openai", "anthropic", "gemini"] as const)("classifies %s responses", (preset) => {
     expect(classifyApiBalanceResponse(preset, 200, "{}").status).toBe("available");
     expect(classifyApiBalanceResponse(preset, 429, "{}").status).toBe("rate_limited");

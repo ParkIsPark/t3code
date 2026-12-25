@@ -6,12 +6,16 @@ import {
   type ProviderInstanceConfigMap,
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { ServerSettingsError } from "@t3tools/contracts/settings";
+import { ApiProviderSettings, ServerSettingsError } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { describe } from "vite-plus/test";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import * as ProviderRegistry from "../ProviderRegistry.ts";
@@ -19,6 +23,7 @@ import * as ApiBalanceService from "./ApiBalanceService.ts";
 import * as ApiModelCatalogCache from "./ApiModelCatalogCache.ts";
 
 const INSTANCE_ID = ProviderInstanceId.make("api-openai-1");
+const decodeApiSettings = Schema.decodeUnknownEffect(ApiProviderSettings);
 
 const makeTestLayer = (input: {
   readonly providerInstances: ProviderInstanceConfigMap;
@@ -26,7 +31,9 @@ const makeTestLayer = (input: {
     settings: ServerSettingsModule.ServerSettingsService["Service"],
   ) => Effect.Effect<unknown, ServerSettingsError>;
   readonly managedPolicy?: ManagedPolicySummary | undefined;
-  readonly httpHandler: (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) => Response;
+  readonly httpHandler: (
+    request: Parameters<Parameters<typeof HttpClient.make>[0]>[0],
+  ) => Response | Effect.Effect<Response>;
   readonly onSecretRead?: () => void;
   readonly resolvedSecret?: string;
   readonly providers?: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver" | "models">>;
@@ -51,9 +58,12 @@ const makeTestLayer = (input: {
   );
   const httpLayer = Layer.succeed(
     HttpClient.HttpClient,
-    HttpClient.make((request) =>
-      Effect.succeed(HttpClientResponse.fromWeb(request, input.httpHandler(request))),
-    ),
+    HttpClient.make((request) => {
+      const response = input.httpHandler(request);
+      return (Effect.isEffect(response) ? response : Effect.succeed(response)).pipe(
+        Effect.map((value) => HttpClientResponse.fromWeb(request, value)),
+      );
+    }),
   );
   const providerRegistryLayer = input.onRefreshInstance
     ? Layer.succeed(ProviderRegistry.ProviderRegistry, {
@@ -304,7 +314,197 @@ describe("ApiBalanceService", () => {
     }),
   );
 
-  it.effect("records runtime depletion without network calls and redacts literal API keys", () =>
+  it.effect(
+    "prefers runtime depletion over cached probes until a successful recheck or key change",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("api");
+        const config = { apiKey: "sk-current", preset: "openai" };
+        let requests = 0;
+        const layer = makeTestLayer({
+          providerInstances: { [INSTANCE_ID]: { driver, config } },
+          httpHandler: () => {
+            requests++;
+            return Response.json({});
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ApiBalanceService.ApiBalanceService;
+          const cache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          const input = { instanceId: INSTANCE_ID };
+          const fingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(
+            yield* decodeApiSettings(config),
+          );
+          const probe = yield* service.checkBalance(input);
+          const runtime = { fingerprint, checkedAt: probe.checkedAt, detail: "insufficient_quota" };
+          yield* cache.recordDepletion(INSTANCE_ID, {
+            ...runtime,
+            checkedAt: "1969-12-31T23:59:59.000Z",
+          });
+          expect((yield* service.getBalances()).balances[0]?.status).toBe("available");
+          yield* cache.recordDepletion(INSTANCE_ID, runtime);
+          expect((yield* service.getBalances()).balances[0]).toMatchObject({
+            status: "depleted",
+            detail: runtime.detail,
+            checkedAt: runtime.checkedAt,
+          });
+          expect((yield* service.checkBalance(input)).status).toBe("depleted");
+          expect(requests).toBe(1);
+          expect((yield* service.checkBalance({ ...input, forceRefresh: true })).status).toBe(
+            "available",
+          );
+          expect(yield* cache.getDepletion(INSTANCE_ID, fingerprint)).toBeUndefined();
+          expect((yield* service.getBalances()).balances[0]?.status).toBe("available");
+          yield* cache.recordDepletion(INSTANCE_ID, runtime);
+          yield* settings.updateProviderInstance({
+            operation: "upsert",
+            instanceId: INSTANCE_ID,
+            instance: { driver, config: { ...config, apiKey: "sk-replacement" } },
+          });
+          expect((yield* service.getBalances()).balances[0]?.status).toBe("unchecked");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("returns the new depletion when a turn fails during a successful recheck", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const config = { apiKey: "sk-current" };
+      const layer = makeTestLayer({
+        providerInstances: { [INSTANCE_ID]: { driver: ProviderDriverKind.make("api"), config } },
+        httpHandler: () =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(Response.json({})),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ApiBalanceService.ApiBalanceService;
+        const cache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+        const fingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(
+          yield* decodeApiSettings(config),
+        );
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* cache.recordDepletion(INSTANCE_ID, { fingerprint, checkedAt, detail: "first turn" });
+        const pending = yield* service
+          .checkBalance({ instanceId: INSTANCE_ID, forceRefresh: true })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* cache.recordDepletion(INSTANCE_ID, {
+          fingerprint,
+          checkedAt,
+          detail: "second turn",
+        });
+        yield* Deferred.succeed(release, undefined);
+        const result = yield* Fiber.join(pending);
+        expect(result).toMatchObject({ status: "depleted", detail: "second turn" });
+        expect((yield* service.getBalances()).balances).toEqual([result]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("keeps confirmed depletion through inconclusive and rate-limited probes", () =>
+    Effect.gen(function* () {
+      const config = { apiKey: "sk-current" };
+      let status = 503;
+      const layer = makeTestLayer({
+        providerInstances: { [INSTANCE_ID]: { driver: ProviderDriverKind.make("api"), config } },
+        httpHandler: () => Response.json({}, { status }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ApiBalanceService.ApiBalanceService;
+        const cache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+        const fingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(
+          yield* decodeApiSettings(config),
+        );
+        const record = { fingerprint, checkedAt: "1969-12-31T23:59:59.000Z" };
+        yield* cache.recordDepletion(INSTANCE_ID, record);
+        const input = { instanceId: INSTANCE_ID, forceRefresh: true };
+        for (const code of [503, 429]) {
+          status = code;
+          expect((yield* service.checkBalance(input)).status).toBe("depleted");
+          expect((yield* service.getBalances()).balances[0]?.status).toBe("depleted");
+          expect(yield* cache.getDepletion(INSTANCE_ID, fingerprint)).toEqual(record);
+        }
+        status = 401;
+        expect((yield* service.checkBalance(input)).status).toBe("invalid_key");
+        expect(yield* cache.getDepletion(INSTANCE_ID, fingerprint)).toBeUndefined();
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("matches the driver's resolved fingerprint for referenced keys only when needed", () =>
+    Effect.gen(function* () {
+      const config = {
+        preset: "anthropic",
+        apiKey: { provider: "vault", reference: "op://vault/key" },
+      };
+      let reads = 0;
+      let resolvedKey = "sk-resolved";
+      const layer = makeTestLayer({
+        providerInstances: { [INSTANCE_ID]: { driver: ProviderDriverKind.make("api"), config } },
+        get resolvedSecret() {
+          return resolvedKey;
+        },
+        onSecretRead: () => {
+          reads++;
+        },
+        httpHandler: () => {
+          throw new Error("unexpected probe");
+        },
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ApiBalanceService.ApiBalanceService;
+        const cache = yield* ApiModelCatalogCache.ApiModelCatalogCache;
+        expect((yield* service.getBalances()).balances[0]?.status).toBe("unchecked");
+        expect(reads).toBe(0);
+        const resolved = yield* decodeApiSettings({
+          ...config,
+          apiKey: "sk-resolved",
+        });
+        yield* cache.recordDepletion(INSTANCE_ID, {
+          fingerprint: ApiModelCatalogCache.apiProviderConfigFingerprint(resolved),
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        expect((yield* service.getBalances()).balances[0]?.status).toBe("depleted");
+        expect((yield* service.checkBalance({ instanceId: INSTANCE_ID })).status).toBe("depleted");
+        yield* service.recordRuntimeDepletion(
+          INSTANCE_ID,
+          "Insufficient credit for " + resolvedKey,
+        );
+        expect((yield* service.getBalances()).balances[0]?.detail).toBe(
+          "Insufficient credit for [REDACTED]",
+        );
+        resolvedKey = "sk-replaced";
+        expect((yield* service.getBalances()).balances[0]?.status).toBe("unchecked");
+        const previousFingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(resolved);
+        const fingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint({
+          ...resolved,
+          apiKey: resolvedKey,
+        });
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* cache.recordDepletion(INSTANCE_ID, {
+          fingerprint,
+          checkedAt,
+          detail: "new session",
+        });
+        yield* cache.recordDepletion(INSTANCE_ID, {
+          fingerprint: previousFingerprint,
+          checkedAt,
+          detail: "old session",
+        });
+        expect((yield* service.getBalances()).balances[0]?.detail).toBe("new session");
+        yield* cache.clearDepletion(INSTANCE_ID, previousFingerprint);
+        expect((yield* service.checkBalance({ instanceId: INSTANCE_ID })).detail).toBe(
+          "new session",
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("redacts the API key and all header values before truncating runtime details", () =>
     Effect.gen(function* () {
       let requestCount = 0;
       const secretKey = "sk-secret-depletion-token";
@@ -312,7 +512,15 @@ describe("ApiBalanceService", () => {
         providerInstances: {
           [INSTANCE_ID]: {
             driver: ProviderDriverKind.make("api"),
-            config: { preset: "openai", apiKey: secretKey },
+            config: {
+              preset: "openai",
+              apiKey: secretKey,
+              extraHeaders: [
+                { key: "X-Auth", value: "private-header" },
+                { key: "X-Tenant", value: "private-header-tenant" },
+                { key: "X-Empty", value: "" },
+              ],
+            },
           },
         },
         httpHandler: () => {
@@ -323,11 +531,16 @@ describe("ApiBalanceService", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* ApiBalanceService.ApiBalanceService;
-        yield* service.recordRuntimeDepletion(INSTANCE_ID, `Quota exceeded for key ${secretKey}`);
+        yield* service.recordRuntimeDepletion(
+          INSTANCE_ID,
+          `Quota exceeded for key ${secretKey} private-header private-header-tenant`,
+        );
         expect(requestCount).toBe(0);
         const balances = yield* service.getBalances();
         expect(balances.balances[0]?.status).toBe("depleted");
-        expect(balances.balances[0]?.detail).toBe("Quota exceeded for key [REDACTED]");
+        expect(balances.balances[0]?.detail).toBe(
+          "Quota exceeded for key [REDACTED] [REDACTED] [REDACTED]",
+        );
         expect(balances.balances[0]?.detail).not.toContain(secretKey);
       }).pipe(Effect.provide(layer));
     }),

@@ -25,7 +25,7 @@ import * as ManagedProviders from "../../policy/managedProviders.ts";
 import { resolveSettingsSecrets } from "../../secrets/settingsSecretValue.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ProviderRegistry from "../ProviderRegistry.ts";
-import { probeApiBalance, redactApiKey } from "./apiBalanceProbe.ts";
+import { probeApiBalance, redactApiKey, runtimeDepletionDetail } from "./apiBalanceProbe.ts";
 import * as ApiModelCatalogCache from "./ApiModelCatalogCache.ts";
 import {
   mergeFetchedApiCustomModels,
@@ -40,14 +40,44 @@ const REFERENCE_DRIVERS = {
   openai: "codex",
   gemini: "antigravity",
 } satisfies Record<ApiProviderPreset, string>;
-const MAX_RUNTIME_DETAIL_LENGTH = 240;
 const decodeApiProviderSettingsEffect = Schema.decodeEffect(ApiProviderSettings);
 const decodeApiProviderSettingsOption = Schema.decodeOption(ApiProviderSettings);
 
 interface CachedBalanceEntry {
   readonly result: ApiProviderBalanceResult;
   readonly settingsFingerprint: string;
-  readonly resolvedFingerprint?: string | undefined;
+  readonly resolvedFingerprint: string;
+}
+
+function depletedBalance(
+  instanceId: ProviderInstanceId,
+  preset: ApiProviderPreset,
+  entry: ApiModelCatalogCache.ApiRuntimeDepletionEntry,
+): ApiProviderBalanceResult {
+  return {
+    instanceId,
+    preset,
+    status: "depleted",
+    checkedAt: entry.checkedAt,
+    billingUrl: API_PRESETS[preset].billingUrl,
+    probeModel: API_PRESETS[preset].probeModel,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+  };
+}
+
+function latestBalance(
+  instanceId: ProviderInstanceId,
+  preset: ApiProviderPreset,
+  existing: ApiProviderBalanceResult | undefined,
+  depletion: ApiModelCatalogCache.ApiRuntimeDepletionEntry | undefined,
+) {
+  return depletion &&
+    (!existing ||
+      existing.status === "unchecked" ||
+      existing.status === "rate_limited" ||
+      depletion.checkedAt >= existing.checkedAt)
+    ? depletedBalance(instanceId, preset, depletion)
+    : existing;
 }
 
 export class ApiBalanceService extends Context.Service<
@@ -146,9 +176,28 @@ const make = Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make(rawId);
       const preset = decoded.value.preset;
       const currentFingerprint = ApiModelCatalogCache.apiProviderConfigFingerprint(decoded.value);
-      const existing = cached.get(instanceId);
-      if (existing !== undefined && existing.settingsFingerprint === currentFingerprint) {
-        balances.push(existing.result);
+      const cachedEntry = cached.get(instanceId);
+      const existing =
+        cachedEntry?.settingsFingerprint === currentFingerprint ? cachedEntry : undefined;
+      // The registry supplies resolved keys to drivers. Avoid reading a secret just to list balances.
+      const needsKey =
+        isSecretReference(decoded.value.apiKey) &&
+        (existing?.result.status === "depleted" ||
+          (yield* modelCatalogCache.hasDepletion(instanceId)));
+      const fingerprint = needsKey
+        ? ApiModelCatalogCache.apiProviderConfigFingerprint(
+            yield* resolveSettingsSecrets(secrets, ApiProviderSettings, decoded.value),
+          )
+        : currentFingerprint;
+      const depletion = yield* modelCatalogCache.getDepletion(instanceId, fingerprint);
+      const latest = latestBalance(
+        instanceId,
+        preset,
+        needsKey && existing?.resolvedFingerprint !== fingerprint ? undefined : existing?.result,
+        depletion,
+      );
+      if (latest) {
+        balances.push(latest);
       } else {
         balances.push({
           instanceId,
@@ -168,17 +217,22 @@ const make = Effect.gen(function* () {
   ) {
     const { resolved, apiKey, missingKeyReason, settingsFingerprint, resolvedFingerprint } =
       yield* loadResolvedInstance(input.instanceId);
+    const priorDepletion = yield* modelCatalogCache.getDepletion(
+      input.instanceId,
+      resolvedFingerprint,
+    );
     if (input.forceRefresh !== true) {
       const existing = (yield* Ref.get(balancesRef)).get(input.instanceId);
-      if (
-        existing !== undefined &&
-        existing.result.status !== "unchecked" &&
-        existing.settingsFingerprint === settingsFingerprint &&
-        (existing.resolvedFingerprint === undefined ||
-          existing.resolvedFingerprint === resolvedFingerprint)
-      ) {
-        return existing.result;
-      }
+      const latest = latestBalance(
+        input.instanceId,
+        resolved.preset,
+        existing?.settingsFingerprint === settingsFingerprint &&
+          existing.resolvedFingerprint === resolvedFingerprint
+          ? existing.result
+          : undefined,
+        priorDepletion,
+      );
+      if (latest && latest.status !== "unchecked") return latest;
     }
 
     const preset = resolved.preset;
@@ -214,16 +268,47 @@ const make = Effect.gen(function* () {
       probeModel: presetMeta.probeModel,
     }).pipe(Effect.provideService(HttpClient.HttpClient, http));
 
-    const result: ApiProviderBalanceResult = {
-      instanceId: input.instanceId,
-      preset,
-      status: classification.status,
-      checkedAt,
-      billingUrl: presetMeta.billingUrl,
-      probeModel: presetMeta.probeModel,
-      ...(classification.tierHint ? { tierHint: classification.tierHint } : {}),
-      ...(classification.numericBalance ? { numericBalance: classification.numericBalance } : {}),
-    };
+    if (
+      priorDepletion &&
+      (classification.status === "available" || classification.status === "invalid_key")
+    ) {
+      yield* modelCatalogCache.clearDepletion(
+        input.instanceId,
+        resolvedFingerprint,
+        priorDepletion,
+      );
+    }
+    // A turn may have exhausted the balance while the probe was in flight.
+    const survivingDepletion = yield* modelCatalogCache.getDepletion(
+      input.instanceId,
+      resolvedFingerprint,
+    );
+    if (
+      !survivingDepletion &&
+      (classification.status === "unchecked" || classification.status === "rate_limited")
+    ) {
+      const cached = (yield* Ref.get(balancesRef)).get(input.instanceId);
+      if (
+        cached?.resolvedFingerprint === resolvedFingerprint &&
+        cached.result.status === "depleted"
+      ) {
+        return cached.result;
+      }
+    }
+    const result: ApiProviderBalanceResult = survivingDepletion
+      ? depletedBalance(input.instanceId, preset, survivingDepletion)
+      : {
+          instanceId: input.instanceId,
+          preset,
+          status: classification.status,
+          checkedAt,
+          billingUrl: presetMeta.billingUrl,
+          probeModel: presetMeta.probeModel,
+          ...(classification.tierHint ? { tierHint: classification.tierHint } : {}),
+          ...(classification.numericBalance
+            ? { numericBalance: classification.numericBalance }
+            : {}),
+        };
     yield* Ref.update(balancesRef, (current) =>
       new Map(current).set(input.instanceId, {
         result,
@@ -329,35 +414,26 @@ const make = Effect.gen(function* () {
     instanceId: ProviderInstanceId,
     detail?: string,
   ) {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const settings = yield* settingsService.getSettings.pipe(Effect.orElseSucceed(() => undefined));
-    const entry = settings?.providerInstances[instanceId];
-    const decoded =
-      entry?.driver === "api"
-        ? Option.getOrUndefined(decodeApiProviderSettingsOption(entry.config ?? {}))
+    const loaded = yield* loadResolvedInstance(instanceId).pipe(Effect.option);
+    if (Option.isNone(loaded)) return;
+    const { resolved, apiKey, settingsFingerprint, resolvedFingerprint } = loaded.value;
+    const redacted =
+      detail && apiKey
+        ? [apiKey, ...resolved.extraHeaders.map(({ value }) => value.trim())]
+            .sort((left, right) => right.length - left.length)
+            .reduce(redactApiKey, detail)
         : undefined;
-    const existing = (yield* Ref.get(balancesRef)).get(instanceId);
-    const preset: ApiProviderPreset = decoded?.preset ?? existing?.result.preset ?? "openai";
-    const literalKey = decoded ? settingsSecretLiteral(decoded.apiKey) : "";
-    const sanitizedDetail = detail
-      ? redactApiKey(detail.trim(), literalKey).slice(0, MAX_RUNTIME_DETAIL_LENGTH)
-      : undefined;
-    const result: ApiProviderBalanceResult = {
-      instanceId,
-      preset,
-      status: "depleted",
-      checkedAt,
-      billingUrl: API_PRESETS[preset].billingUrl,
-      probeModel: API_PRESETS[preset].probeModel,
-      ...(sanitizedDetail ? { detail: sanitizedDetail } : {}),
+    const depletion = {
+      fingerprint: resolvedFingerprint,
+      checkedAt: DateTime.formatIso(yield* DateTime.now),
+      detail: redacted ? runtimeDepletionDetail(redacted, apiKey) : undefined,
     };
-    const settingsFingerprint = decoded
-      ? ApiModelCatalogCache.apiProviderConfigFingerprint(decoded)
-      : (existing?.settingsFingerprint ?? "");
+    yield* modelCatalogCache.recordDepletion(instanceId, depletion);
     yield* Ref.update(balancesRef, (current) =>
       new Map(current).set(instanceId, {
-        result,
+        result: depletedBalance(instanceId, resolved.preset, depletion),
         settingsFingerprint,
+        resolvedFingerprint,
       }),
     );
   });
