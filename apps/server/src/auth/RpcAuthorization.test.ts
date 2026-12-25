@@ -653,6 +653,34 @@ describe("settings mutation authorization", () => {
     }),
   );
 
+  it.effect("requires both settings write and provider management to refresh API models", () =>
+    Effect.gen(function* () {
+      const method = WS_METHODS.serverRefreshApiProviderModels;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+        ),
+      );
+      const input = { instanceId: ProviderInstanceId.make("api-test") };
+      const result = { ...input, models: [], checkedAt: "2026-12-25T00:00:00.000Z" };
+      const handler = group.toLayerHandler(method, () => Effect.succeed(result));
+      const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+        );
+      const settingsOnly = yield* clientWith(AuthSettingsWriteScope);
+      expect(yield* settingsOnly[method](input).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthProvidersManageScope,
+      });
+      const manageOnly = yield* clientWith(AuthProvidersManageScope);
+      expect(yield* manageOnly[method](input).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthSettingsWriteScope,
+      });
+      const both = yield* clientWith(AuthSettingsWriteScope, AuthProvidersManageScope);
+      expect(yield* both[method](input)).toEqual(result);
+    }),
+  );
+
   it.effect("does not let a settings grant send a named secret to a gateway it picks", () =>
     Effect.gen(function* () {
       const group = WsRpcGroup.omit(

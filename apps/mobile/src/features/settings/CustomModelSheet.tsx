@@ -1,3 +1,4 @@
+import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import {
   customModelCloseQuestion,
   type CustomModelDraft,
@@ -43,6 +44,7 @@ type Problem = Extract<SettledCustomModel, { kind: "problem" }>;
 
 /** Adds or edits a custom model, with the options the composer shows for it. */
 export function CustomModelSheet(props: {
+  readonly apiPreset?: ApiProviderPreset | undefined;
   readonly mode: CustomModelMode;
   readonly driver: ProviderDriverKind;
   readonly environmentLabel: string;
@@ -59,7 +61,7 @@ export function CustomModelSheet(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { mode, driver, models, customModels } = props;
+  const { mode, driver, models, customModels, apiPreset } = props;
   const [draft, setDraft] = useState(() => customModelDraft(mode));
   const [problem, setProblem] = useState<Problem | null>(null);
   const [sent, setSent] = useState<CustomModelDefinition | null>(null);
@@ -71,8 +73,8 @@ export function CustomModelSheet(props: {
   const [copying, setCopying] = useState(false);
   const scroll = useRef<SheetFormHandle | null>(null);
   const optionsTop = useRef(0);
-  const presets = optionPresets(driver, m);
-  const sources = optionSources(models);
+  const presets = optionPresets(driver, m, apiPreset);
+  const sources = optionSources(models, mode.kind === "edit" ? mode.entry.slug : undefined);
   const option = draft.descriptors.find(({ key }) => key === optionKey);
   const choice = option?.choices.find(({ key }) => key === choiceKey);
   const settled = settleCustomModel(mode, draft, models, customModels, sent, m);
@@ -169,7 +171,7 @@ export function CustomModelSheet(props: {
             empty={gt`No models match.`}
             showAllLabel={(count) => gt`Show all ${{ count }} models`}
             onChange={({ model }) => {
-              change((current) => withCopiedOptions(current, model, driver));
+              change((current) => withCopiedOptions(current, model, driver, apiPreset));
               setCopying(false);
             }}
           />
@@ -362,7 +364,7 @@ export function CustomModelSheet(props: {
         >
           <ListInputRow
             label={gt`Model ID`}
-            placeholder={customModelPlaceholder(driver)}
+            placeholder={customModelPlaceholder(driver, apiPreset)}
             value={draft.slug}
             keyboard="verbatim"
             autoFocus={mode.kind === "add"}

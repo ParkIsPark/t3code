@@ -1,7 +1,12 @@
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  customModelPlaceholder,
+  optionPresets,
+  optionSources,
+  withCopiedOptions,
   definitionFromDraft,
   draftFromDefinition,
   settleCustomModel,
@@ -83,4 +88,50 @@ describe("custom model editor", () => {
     // Someone else's model of that name is still a duplicate.
     expect(settle(draft({}), [{ ...sent, name: "Theirs" }])).toMatchObject({ field: "slug" });
   });
+});
+
+it("provides API presets and placeholders for each provider", () => {
+  const api = ProviderDriverKind.make("api");
+  expect(optionPresets(api, mSource, "openai").map((p) => p.id)).toEqual([
+    "reasoningEffort",
+    "serviceTier",
+  ]);
+  expect(optionPresets(api, mSource, "anthropic").map((p) => p.id)).toEqual([
+    "effort",
+    "fastMode",
+    "thinking",
+  ]);
+  expect(optionPresets(api, mSource, "gemini")).toMatchObject([
+    {
+      id: "thought_level",
+      choices: [{ id: "low" }, { id: "medium", isDefault: true }, { id: "high" }],
+    },
+  ]);
+  expect(
+    ["openai", "anthropic", "gemini"].map((p) =>
+      customModelPlaceholder(api, p as "openai" | "anthropic" | "gemini"),
+    ),
+  ).toEqual(["gpt-5.4", "claude-sonnet-5", "gemini-2.5-pro"]);
+});
+
+it("copies options from other custom models when no built-in source exists", () => {
+  const capabilities = {
+    optionDescriptors: [
+      { id: "contextWindow", label: "Context", type: "boolean" as const },
+      { id: "thinking", label: "Thinking", type: "boolean" as const },
+    ],
+  };
+  const first = { slug: "first", name: "First", isCustom: true, capabilities };
+  const second = { slug: "second", name: "Second", isCustom: true, capabilities };
+  const builtin = { ...first, slug: "builtin", isCustom: false };
+  expect(optionSources([first, second], "first")).toEqual([second]);
+  expect(optionSources([first, builtin], "first")).toEqual([builtin]);
+  expect(
+    withCopiedOptions(
+      draft({}),
+      second,
+      ProviderDriverKind.make("api"),
+      "anthropic",
+    ).descriptors.map((d) => d.id),
+  ).toEqual(["thinking"]);
 });

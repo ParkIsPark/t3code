@@ -1,3 +1,8 @@
+import {
+  readInstanceCustomModels,
+  withCustomModels,
+} from "@t3tools/client-runtime/custom-model-editor";
+import { providerModelsForDisplay } from "@t3tools/client-runtime/provider-models";
 import { useAtomValue } from "@effect/atom-react";
 import type { ApiProviderBalanceResult } from "@t3tools/contracts/apiProvider";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -16,9 +21,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
+  useUpdateEnvironmentModelPreferences,
+  useToggleEnvironmentModelFavorite,
 } from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { serverEnvironment } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -49,6 +56,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { ProviderModelsSection } from "./ProviderModelsSection";
 
 const decode = Schema.decodeUnknownOption(ApiProviderSettings);
 type Saved = {
@@ -209,11 +217,25 @@ function ApiProviderRow({
   const result = useAtomValue(query);
   const check = useAtomCommand(serverEnvironment.checkApiProviderBalance);
   const fetchModels = useAtomCommand(serverEnvironment.refreshApiProviderModels);
-  const [models, setModels] = useState<ReadonlyArray<{ slug: string; name: string }> | null>(null);
-  const [newModel, setNewModel] = useState("");
+  const settings = useEnvironmentSettings(environmentId);
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const liveProvider = providers.find((item) => item.instanceId === provider.id);
+  const customModels = readInstanceCustomModels(provider.instance);
+  const modelsForDisplay = providerModelsForDisplay(liveProvider?.models, customModels);
+  const hiddenModels = settings.providerModelPreferences[provider.id]?.hiddenModels ?? [];
+  const modelOrder = settings.providerModelPreferences[provider.id]?.modelOrder ?? [];
+  const favoriteModels = settings.favorites
+    .filter((favorite) => favorite.provider === provider.id)
+    .map((favorite) => favorite.model);
+  const updatePreferences = useUpdateEnvironmentModelPreferences(environmentId);
+  const toggleFavorite = useToggleEnvironmentModelFavorite(environmentId);
+  const [modelsOpen, setModelsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [fetching, setFetching] = useState(false);
+  const [pendingFetchSlugs, setPendingFetchSlugs] = useState<ReadonlyArray<string> | null>(null);
+  const [savingCount, setSavingCount] = useState(0);
   const [checkedBalance, setCheckedBalance] = useState<ApiProviderBalanceResult | null>(null);
   const queryBalance = AsyncResult.isSuccess(result)
     ? result.value.balances.find((value) => value.instanceId === provider.id)
@@ -234,42 +256,51 @@ function ApiProviderRow({
             ? gt`Invalid key`
             : gt`Unchecked`;
   const name = provider.instance.displayName ?? labels[provider.config.preset];
-  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const latestInstanceRef = useRef(provider.instance);
+  const streamedInstanceRef = useRef(provider.instance);
   const pendingRef = useRef(0);
   const queueRef = useRef(Promise.resolve());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconcile streamed settings after pending saves
   useEffect(() => {
+    streamedInstanceRef.current = provider.instance;
     if (pendingRef.current === 0) latestInstanceRef.current = provider.instance;
   }, [provider.instance]);
-  const enqueue = (update: (instance: ProviderInstanceConfig) => ProviderInstanceConfig) => {
+  const fetchSettled =
+    pendingFetchSlugs !== null &&
+    provider.config.modelsFetched &&
+    pendingFetchSlugs.every((slug) => customModels.some((entry) => entry.slug === slug));
+  const fetchBusy = fetching || (pendingFetchSlugs !== null && !fetchSettled);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bound wait for streamed settings sync after model fetch
+  useEffect(() => {
+    if (pendingFetchSlugs === null) return;
+    const timer = window.setTimeout(() => setPendingFetchSlugs(null), fetchSettled ? 0 : 1500);
+    return () => window.clearTimeout(timer);
+  }, [fetchSettled, pendingFetchSlugs]);
+  const enqueue = (
+    update: (instance: ProviderInstanceConfig) => ProviderInstanceConfig,
+  ): Promise<boolean> => {
+    if (pendingFetchSlugs !== null && fetchSettled) setPendingFetchSlugs(null);
+    if (pendingRef.current === 0) latestInstanceRef.current = streamedInstanceRef.current;
     pendingRef.current++;
-    queueRef.current = queueRef.current
+    setSavingCount((count) => count + 1);
+    const save = queueRef.current
+      .catch(() => undefined)
       .then(async () => {
         const next = update(latestInstanceRef.current);
-        if (await onSave(next)) latestInstanceRef.current = next;
+        const saved = await onSave(next);
+        if (saved) latestInstanceRef.current = next;
+        return saved;
       })
       .finally(() => {
         pendingRef.current--;
+        setSavingCount((count) => count - 1);
       });
+    queueRef.current = save.then(
+      () => undefined,
+      () => undefined,
+    );
+    return save;
   };
-  const withNotes = (
-    config: ApiProviderSettings,
-    drafts: Record<string, string>,
-  ): ApiProviderSettings => ({
-    ...config,
-    modelNotes: [
-      ...config.modelNotes.filter((entry) => !(entry.modelId in drafts)),
-      ...Object.entries(drafts).flatMap(([modelId, value]) =>
-        value.trim() ? [{ modelId, note: value.trim() }] : [],
-      ),
-    ],
-  });
-  const updateConfig = (update: (config: ApiProviderSettings) => ApiProviderSettings) =>
-    enqueue((instance) => {
-      const config = decode(instance.config ?? {});
-      return Option.isSome(config) ? { ...instance, config: update(config.value) } : instance;
-    });
   return (
     <SettingsRow
       title={
@@ -337,14 +368,22 @@ function ApiProviderRow({
             <Button
               size="xs"
               variant="outline"
-              disabled={readOnly || fetching}
+              disabled={readOnly || fetchBusy || savingCount > 0}
               onClick={() => {
                 setFetching(true);
                 setError(null);
-                void fetchModels({ environmentId, input: { instanceId: provider.id } })
+                const fetch = queueRef.current.then(() =>
+                  fetchModels({ environmentId, input: { instanceId: provider.id } }),
+                );
+                queueRef.current = fetch.then(
+                  () => undefined,
+                  () => undefined,
+                );
+                void fetch
                   .then((outcome) => {
                     if (outcome._tag === "Success") {
-                      setModels(outcome.value.models);
+                      setPendingFetchSlugs(outcome.value.models.map((model) => model.slug));
+                      setModelsOpen(true);
                     } else {
                       setError(gt`Could not fetch models.`);
                     }
@@ -364,10 +403,8 @@ function ApiProviderRow({
                 <Button
                   size="xs"
                   variant="outline"
+                  disabled={fetchBusy}
                   onClick={() => {
-                    if (Object.keys(noteDrafts).length > 0) {
-                      updateConfig((config) => withNotes(config, noteDrafts));
-                    }
                     void queueRef.current.then(() => onEdit(latestInstanceRef.current));
                   }}
                 >
@@ -384,87 +421,66 @@ function ApiProviderRow({
               {error}
             </span>
           ) : null}
-          {models ? (
-            <details className="rounded-md border p-2.5">
-              <summary className="cursor-pointer text-xs font-medium">
-                {gt`${{ count: models.length }} models`}
-              </summary>
-              <div className="mt-2 grid gap-2">
-                <p className="text-xs text-muted-foreground">
-                  <T>Optional notes per model (helps you remember each model's role).</T>
-                </p>
-                <div className="grid max-h-64 gap-1.5 overflow-y-auto pe-1">
-                  {models.map((model) => (
-                    <div
-                      key={model.slug}
-                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium">{model.name}</div>
-                        {model.name !== model.slug ? (
-                          <div className="truncate font-mono text-2xs text-muted-foreground">
-                            {model.slug}
-                          </div>
-                        ) : null}
-                      </div>
-                      <Input
-                        size="sm"
-                        disabled={readOnly}
-                        aria-label={gt`Note for ${{ model: model.name }}`}
-                        placeholder={gt`Note (e.g. fast, cheap)`}
-                        value={
-                          noteDrafts[model.slug] ??
-                          provider.config.modelNotes.find((entry) => entry.modelId === model.slug)
-                            ?.note ??
-                          ""
-                        }
-                        onChange={(event) =>
-                          setNoteDrafts((drafts) => ({
-                            ...drafts,
-                            [model.slug]: event.target.value,
-                          }))
-                        }
-                        onBlur={(event) => {
-                          const note = event.target.value.trim();
-                          updateConfig((config) => withNotes(config, { [model.slug]: note }));
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <div className="flex gap-2 border-t pt-2">
-                  <Input
-                    size="sm"
-                    value={newModel}
-                    onChange={(event) => setNewModel(event.target.value)}
-                    placeholder={gt`Model ID`}
-                  />
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={!newModel.trim() || readOnly}
-                    onClick={() => {
-                      const modelId = newModel.trim();
-                      updateConfig((config) => ({
-                        ...withNotes(config, noteDrafts),
-                        customModels: [...config.customModels, modelId],
-                      }));
-                      setNewModel("");
-                    }}
-                  >
-                    <T>Add model</T>
-                  </Button>
-                </div>
-              </div>
-            </details>
-          ) : null}
+          <details
+            className="rounded-md border p-2.5"
+            open={modelsOpen}
+            onToggle={(event) => setModelsOpen(event.currentTarget.open)}
+          >
+            <summary className="cursor-pointer text-xs font-medium">
+              {gt`${{ count: modelsForDisplay.length }} models`}
+            </summary>
+            <div className="mt-2">
+              <ProviderModelsSection
+                instanceId={provider.id}
+                driverKind={provider.instance.driver}
+                apiPreset={provider.config.preset}
+                models={modelsForDisplay}
+                customModels={customModels}
+                canManageCustomModels={!readOnly && !fetchBusy}
+                canWritePreferences={!readOnly}
+                hiddenModels={hiddenModels}
+                favoriteModels={favoriteModels}
+                modelOrder={modelOrder}
+                onChange={(next) => enqueue((instance) => withCustomModels(instance, next))}
+                onHiddenModelsChange={(next, affectedModels) => {
+                  const hidden = new Set(next);
+                  void updatePreferences({
+                    setModelsHidden: affectedModels.map((model) => ({
+                      provider: provider.id,
+                      model,
+                      hidden: hidden.has(model),
+                    })),
+                  });
+                }}
+                onFavoriteModelsChange={(next) => {
+                  const selected = new Set(next);
+                  void updatePreferences({
+                    setModelFavorites: favoriteModels
+                      .filter((model) => !selected.has(model))
+                      .map((model) => ({ provider: provider.id, model, favorite: false })),
+                  });
+                }}
+                onToggleFavorite={(model) => {
+                  void toggleFavorite(provider.id, model);
+                }}
+                onModelOrderChange={(next) => {
+                  void updatePreferences({
+                    setProviderModelOrder: { provider: provider.id, modelOrder: next },
+                  });
+                }}
+              />
+            </div>
+          </details>
         </div>
       }
       control={
         !readOnly ? (
           <Switch
             checked={provider.instance.enabled !== false}
-            onCheckedChange={(enabled) => enqueue((instance) => ({ ...instance, enabled }))}
+            disabled={fetchBusy}
+            onCheckedChange={(enabled) => {
+              void enqueue((instance) => ({ ...instance, enabled }));
+            }}
             aria-label={gt`Enable ${{ name }}`}
           />
         ) : null
@@ -524,8 +540,13 @@ export function ApiProviderDialog({
       typeof key === "string"
         ? key.trim() || (!destinationChanged ? existing?.config.apiKey : "") || ""
         : key;
-    const { balanceCheckOverride: previousBalanceOverride, ...previousConfig } =
-      existing?.config ?? {};
+    const latestRawConfig = existing ? settings.providerInstances[existing.id]?.config : undefined;
+    const latestConfig = decode(latestRawConfig ?? existing?.config ?? {});
+    const { balanceCheckOverride: previousBalanceOverride, ...previousConfig } = Option.isSome(
+      latestConfig,
+    )
+      ? latestConfig.value
+      : (existing?.config ?? {});
     const config = decode({
       ...previousConfig,
       preset,

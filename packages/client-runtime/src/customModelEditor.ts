@@ -1,3 +1,4 @@
+import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
@@ -303,8 +304,15 @@ const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, strin
   [ProviderDriverKind.make("pi")]: "anthropic/claude-sonnet-5",
 };
 
-export const customModelPlaceholder = (driver: ProviderDriverKind | null): string =>
-  (driver && CUSTOM_MODEL_PLACEHOLDER_BY_KIND[driver]) ?? "model-slug";
+export const customModelPlaceholder = (
+  driver: ProviderDriverKind | null,
+  apiPreset?: ApiProviderPreset | undefined,
+): string =>
+  (driver === "api" && apiPreset
+    ? { openai: "gpt-5.4", anthropic: "claude-sonnet-5", gemini: "gemini-2.5-pro" }[apiPreset]
+    : undefined) ??
+  (driver && CUSTOM_MODEL_PLACEHOLDER_BY_KIND[driver]) ??
+  "model-slug";
 
 /** Antigravity's models come from its own account only. */
 export const supportsCustomModels = (driver: string | null): boolean => driver !== "antigravity";
@@ -313,10 +321,27 @@ export const supportsCustomModels = (driver: string | null): boolean => driver !
 export const optionPresets = (
   driver: ProviderDriverKind | null,
   resolve: M,
+  apiPreset?: ApiProviderPreset | undefined,
 ): ReadonlyArray<DescriptorPreset> =>
-  (driver ? (DESCRIPTOR_PRESETS_BY_KIND[driver] ?? []) : []).map((preset) =>
-    resolveDescriptorPreset(preset, resolve),
-  );
+  (driver === "api"
+    ? ((apiPreset === "openai"
+        ? DESCRIPTOR_PRESETS_BY_KIND[ProviderDriverKind.make("codex")]
+        : apiPreset === "anthropic"
+          ? DESCRIPTOR_PRESETS_BY_KIND[ProviderDriverKind.make("claudeAgent")]
+          : apiPreset === "gemini"
+            ? [
+                {
+                  id: "thought_level",
+                  label: msg({ context: "model option name" })`Thinking`,
+                  type: "select" as const,
+                  choices: EFFORT_CHOICES.slice(0, 3),
+                },
+              ]
+            : []) ?? [])
+    : driver
+      ? (DESCRIPTOR_PRESETS_BY_KIND[driver] ?? [])
+      : []
+  ).map((preset) => resolveDescriptorPreset(preset, resolve));
 
 export const unusedOptionPresets = (
   draft: CustomModelDraft,
@@ -324,10 +349,17 @@ export const unusedOptionPresets = (
 ) => presets.filter((preset) => !draft.descriptors.some(({ id }) => id === preset.id));
 
 /** The built-in models whose options a custom one can start from. */
-export const optionSources = (models: ReadonlyArray<ServerProviderModel>) =>
-  models.filter(
+export const optionSources = (models: ReadonlyArray<ServerProviderModel>, excludeSlug?: string) => {
+  const builtIn = models.filter(
     (model) => !model.isCustom && (model.capabilities?.optionDescriptors?.length ?? 0) > 0,
   );
+  return builtIn.length > 0
+    ? builtIn
+    : models.filter(
+        (model) =>
+          model.slug !== excludeSlug && (model.capabilities?.optionDescriptors?.length ?? 0) > 0,
+      );
+};
 
 const EMPTY_CUSTOM_MODEL: CustomModelDraft = { slug: "", name: "", descriptors: [] };
 
@@ -405,9 +437,13 @@ export const withCopiedOptions = (
   draft: CustomModelDraft,
   model: ServerProviderModel,
   driver: ProviderDriverKind | null,
+  apiPreset?: ApiProviderPreset | undefined,
 ): CustomModelDraft => ({
   ...draft,
-  descriptors: descriptorsFromCapabilities(model.capabilities, driver),
+  descriptors: descriptorsFromCapabilities(
+    model.capabilities,
+    driver === "api" && apiPreset === "anthropic" ? ProviderDriverKind.make("claudeAgent") : driver,
+  ),
 });
 
 export function readInstanceCustomModels(

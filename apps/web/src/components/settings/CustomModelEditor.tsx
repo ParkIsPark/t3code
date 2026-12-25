@@ -1,3 +1,4 @@
+import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import { PlusIcon, XIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useState, type SetStateAction } from "react";
@@ -36,8 +37,10 @@ const START_FROM_NONE = "__none__";
 interface CustomModelEditorProps {
   readonly instanceId: string;
   readonly driverKind: ProviderDriverKind | null;
+  readonly apiPreset?: ApiProviderPreset | undefined;
   readonly entry: CustomModelDefinition;
   readonly builtInModels: ReadonlyArray<ServerProviderModel>;
+  readonly saveDisabled?: boolean | undefined;
   readonly onSave: (next: CustomModelDefinition) => void;
   readonly onCancel: () => void;
   readonly onDraftChange: () => void;
@@ -46,8 +49,10 @@ interface CustomModelEditorProps {
 export function CustomModelEditor({
   instanceId,
   driverKind,
+  apiPreset,
   entry,
   builtInModels,
+  saveDisabled = false,
   onSave,
   onCancel,
   onDraftChange,
@@ -64,8 +69,8 @@ export function CustomModelEditor({
     setError(null);
     updateDraft(next);
   };
-  const presets = optionPresets(driverKind, m);
-  const startFromCandidates = optionSources(builtInModels);
+  const presets = optionPresets(driverKind, m, apiPreset);
+  const startFromCandidates = optionSources(builtInModels, entry.slug);
   const domId = (suffix: string) => `provider-instance-${instanceId}-custom-model-${suffix}`;
 
   const updateDescriptor = (key: string, patch: Partial<EditorDescriptor>) =>
@@ -86,10 +91,11 @@ export function CustomModelEditor({
   const handleStartFrom = (slug: string | null) => {
     if (slug === null || slug === START_FROM_NONE) return;
     const model = startFromCandidates.find((candidate) => candidate.slug === slug);
-    if (model) updateOptions((current) => withCopiedOptions(current, model, driverKind));
+    if (model) updateOptions((current) => withCopiedOptions(current, model, driverKind, apiPreset));
   };
 
   const handleSave = () => {
+    if (saveDisabled) return;
     const problem = validateDraft(draft, m);
     if (problem) {
       setError(problem);
@@ -348,7 +354,7 @@ export function CustomModelEditor({
       ) : null}
 
       <div className="flex gap-2">
-        <Button size="sm" variant="outline" onClick={handleSave}>
+        <Button size="sm" variant="outline" disabled={saveDisabled} onClick={handleSave}>
           {gt({ context: "verb" })`Save`}
         </Button>
         <Button size="sm" variant="ghost" onClick={onCancel}>

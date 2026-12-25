@@ -1,3 +1,4 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import {
   supportsCustomModels,
@@ -30,10 +31,10 @@ import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession } from "../../state/server.ts";
+import { environmentSession, serverEnvironment } from "../../state/server.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
-import { confirm } from "../../ui/uikit.ts";
+import { alert, confirm } from "../../ui/uikit.ts";
 import { ActionRow, Note, SettingsPage, TextBlock } from "./controls.tsx";
 import { customModelPageAtom, startCustomModel } from "./customModelForm.ts";
 import type { SettingsTarget } from "./EnvironmentPicker.tsx";
@@ -131,6 +132,7 @@ function ProviderModels(props: {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { environment, instanceId, notice } = props;
   const provider = useProviderModels(environment, instanceId, props.readOnly);
+  const [fetchingModels, setFetchingModels] = useState(false);
   const [query, setQuery] = useState("");
   const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The custom model form is a route of its own, and saves through this page.
@@ -148,10 +150,18 @@ function ProviderModels(props: {
       return;
     }
     const { description, lists, locks, saveInstance, write } = provider;
+    const config = description.instance.config;
+    const preset =
+      description.row.driver === "api" && config && typeof config === "object" && "preset" in config
+        ? config.preset
+        : undefined;
+    const apiPreset =
+      preset === "openai" || preset === "anthropic" || preset === "gemini" ? preset : undefined;
     appAtomRegistry.set(customModelPageAtom, {
       key: pageKey,
       connected: notice === null,
       driver: description.row.driver,
+      apiPreset,
       environmentLabel: environment.label,
       lock: locks.customModels,
       models: lists.models,
@@ -217,8 +227,34 @@ function ProviderModels(props: {
                     key="add"
                     icon="plus"
                     title={m(msg("Add custom model"))}
-                    disabled={locks.customModels !== null}
+                    disabled={locks.customModels !== null || fetchingModels}
                     onPress={() => openForm({ kind: "add" })}
+                  />
+                ) : null}
+                {description.row.driver === "api" &&
+                environment.serverConfig.environment.capabilities.apiProviders === true ? (
+                  <ActionRow
+                    key="fetch"
+                    icon="arrow.clockwise"
+                    title={fetchingModels ? m(msg("Fetching...")) : m(msg("Fetch models"))}
+                    disabled={locks.customModels !== null || locks.lists !== null || fetchingModels}
+                    onPress={() => {
+                      setFetchingModels(true);
+                      void runAtomCommand(
+                        appAtomRegistry,
+                        serverEnvironment.refreshApiProviderModels,
+                        { environmentId: environment.environmentId, input: { instanceId } },
+                        { reportFailure: false, reportDefect: false },
+                      )
+                        .then((result) => {
+                          if (result._tag !== "Success")
+                            alert(
+                              m(msg("Could not fetch models.")),
+                              m(msg("The connection dropped before this finished.")),
+                            );
+                        })
+                        .finally(() => setFetchingModels(false));
+                    }}
                   />
                 ) : null}
                 {builtIn.length === 0 ? null : (
@@ -255,7 +291,7 @@ function ProviderModels(props: {
         listing={listing}
         canHide={locks.lists === null}
         canStar={locks.favorites === null}
-        canEdit={customModels && locks.customModels === null}
+        canEdit={customModels && locks.customModels === null && !fetchingModels}
         onMove={(slug, to) => {
           const order = moveProviderModel(listing.rows, slug, to);
           if (order !== null) void write(orderModelsPatch(instanceId, order));

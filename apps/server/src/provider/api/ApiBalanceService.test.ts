@@ -5,13 +5,13 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfigMap,
 } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import { describe } from "vite-plus/test";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import * as ProviderRegistry from "../ProviderRegistry.ts";
@@ -22,33 +22,28 @@ const INSTANCE_ID = ProviderInstanceId.make("api-openai-1");
 
 const makeTestLayer = (input: {
   readonly providerInstances: ProviderInstanceConfigMap;
-  readonly settingsRef?: Ref.Ref<ServerSettings> | undefined;
+  readonly beforeWrite?: (
+    settings: ServerSettingsModule.ServerSettingsService["Service"],
+  ) => Effect.Effect<unknown, ServerSettingsError>;
   readonly managedPolicy?: ManagedPolicySummary | undefined;
   readonly httpHandler: (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) => Response;
   readonly onSecretRead?: () => void;
+  readonly resolvedSecret?: string;
+  readonly providers?: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver" | "models">>;
   readonly onRefreshInstance?: (instanceId: ProviderInstanceId) => void;
 }) => {
-  const settingsLayer =
-    input.settingsRef !== undefined || input.managedPolicy !== undefined
-      ? Layer.succeed(ServerSettingsModule.ServerSettingsService, {
-          managedPolicy: input.managedPolicy,
-          getSettings: input.settingsRef
-            ? Ref.get(input.settingsRef)
-            : Effect.succeed({
-                ...DEFAULT_SERVER_SETTINGS,
-                providerInstances: input.providerInstances,
-              }),
-        } as unknown as ServerSettingsModule.ServerSettingsService["Service"])
-      : ServerSettingsModule.layerTest({
-          providerInstances: input.providerInstances,
-        });
+  const { beforeWrite } = input;
+  const settingsLayer = ServerSettingsModule.layerTest(
+    { providerInstances: input.providerInstances },
+    input.managedPolicy,
+  );
   const secretResolverLayer = Layer.succeed(
     SecretResolver.SecretResolver,
     SecretResolver.SecretResolver.of({
       read: (references) =>
         Effect.sync(() => {
           input.onSecretRead?.();
-          return references.map(() => undefined);
+          return references.map(() => input.resolvedSecret);
         }),
       label: (providerId) => Effect.succeed(providerId),
       invalidate: () => Effect.void,
@@ -62,6 +57,7 @@ const makeTestLayer = (input: {
   );
   const providerRegistryLayer = input.onRefreshInstance
     ? Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        getProviders: Effect.succeed(input.providers ?? []),
         refreshInstance: (instanceId: ProviderInstanceId) =>
           Effect.sync(() => {
             input.onRefreshInstance!(instanceId);
@@ -72,7 +68,23 @@ const makeTestLayer = (input: {
 
   return ApiBalanceService.ApiBalanceServiceLive.pipe(
     Layer.provideMerge(ApiModelCatalogCache.layer),
-    Layer.provide(settingsLayer),
+    Layer.provideMerge(
+      beforeWrite
+        ? Layer.effect(
+            ServerSettingsModule.ServerSettingsService,
+            Effect.gen(function* () {
+              const settings = yield* ServerSettingsModule.ServerSettingsService;
+              return ServerSettingsModule.ServerSettingsService.of({
+                ...settings,
+                updateProviderInstance: (...args) =>
+                  beforeWrite(settings).pipe(
+                    Effect.andThen(settings.updateProviderInstance(...args)),
+                  ),
+              });
+            }),
+          ).pipe(Layer.provide(settingsLayer))
+        : settingsLayer,
+    ),
     Layer.provide(secretResolverLayer),
     Layer.provide(httpLayer),
     Layer.provide(providerRegistryLayer),
@@ -128,42 +140,166 @@ describe("ApiBalanceService", () => {
     }),
   );
 
-  it.effect("refreshes models into cache and triggers provider registry snapshot refresh", () =>
-    Effect.gen(function* () {
-      const refreshedInstances: Array<ProviderInstanceId> = [];
-      const layer = makeTestLayer({
-        providerInstances: {
-          [INSTANCE_ID]: {
-            driver: ProviderDriverKind.make("api"),
-            config: {
-              preset: "anthropic",
-              apiKey: "sk-ant-test",
-              customModels: ["claude-custom"],
+  it.effect(
+    "saves matched models without replacing secrets, then refreshes cache and registry",
+    () =>
+      Effect.gen(function* () {
+        const refreshedInstances: Array<ProviderInstanceId> = [];
+        const apiKey = { provider: "vault", reference: "op://vault/key" };
+        const extraHeaders = [{ key: "X-Tenant", value: "tenant-a" }];
+        const capabilities = {
+          optionDescriptors: [{ id: "custom", label: "Custom", type: "boolean" }],
+        } as const;
+        const model = { slug: "claude-sonnet-4-5", name: "Sonnet", isCustom: false, capabilities };
+        const layer = makeTestLayer({
+          providerInstances: {
+            [INSTANCE_ID]: {
+              driver: ProviderDriverKind.make("api"),
+              displayName: "My Claude",
+              config: {
+                preset: "anthropic",
+                apiKey,
+                extraHeaders,
+                unknownField: "preserve",
+                customModels: ["claude-custom"],
+              },
             },
           },
-        },
-        httpHandler: () =>
-          new Response(
-            JSON.stringify({
-              data: [{ id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }],
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          ),
-        onRefreshInstance: (instanceId) => {
-          refreshedInstances.push(instanceId);
-        },
-      });
+          resolvedSecret: "sk-ant-test",
+          providers: [
+            {
+              driver: ProviderDriverKind.make("api"),
+              instanceId: ProviderInstanceId.make("other-api"),
+              models: [
+                {
+                  ...model,
+                  capabilities: {
+                    optionDescriptors: [{ id: "wrong", label: "Other account", type: "boolean" }],
+                  },
+                },
+              ],
+            },
+            {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              models: [model],
+            },
+          ],
+          httpHandler: () =>
+            new Response(
+              JSON.stringify({
+                data: [{ id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          onRefreshInstance: (instanceId) => {
+            refreshedInstances.push(instanceId);
+          },
+        });
 
+        yield* Effect.gen(function* () {
+          const service = yield* ApiBalanceService.ApiBalanceService;
+          const result = yield* service.refreshModels({ instanceId: INSTANCE_ID });
+          expect(result.instanceId).toBe(INSTANCE_ID);
+          expect(result.models).toEqual([
+            { slug: "claude-custom", name: "claude-custom" },
+            { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+          ]);
+          expect(yield* service.getCachedModels(INSTANCE_ID)).toEqual(result.models);
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          const saved = (yield* settings.getSettings).providerInstances[INSTANCE_ID];
+          expect(saved).toMatchObject({
+            displayName: "My Claude",
+            config: {
+              apiKey,
+              extraHeaders,
+              unknownField: "preserve",
+              modelsFetched: true,
+              customModels: [
+                "claude-custom",
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", capabilities },
+              ],
+            },
+          });
+          expect(JSON.stringify(saved)).not.toContain("sk-ant-test");
+          expect(refreshedInstances).toEqual([INSTANCE_ID]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("persists a first empty fetch and accepts an unchanged refresh", () =>
+    Effect.gen(function* () {
+      const layer = makeTestLayer({
+        providerInstances: {
+          [INSTANCE_ID]: { driver: ProviderDriverKind.make("api"), config: { apiKey: "sk-test" } },
+        },
+        httpHandler: () => Response.json({ data: [] }),
+      });
       yield* Effect.gen(function* () {
         const service = yield* ApiBalanceService.ApiBalanceService;
-        const result = yield* service.refreshModels({ instanceId: INSTANCE_ID });
-        expect(result.instanceId).toBe(INSTANCE_ID);
-        expect(result.models).toEqual([
-          { slug: "claude-custom", name: "claude-custom" },
-          { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
-        ]);
-        expect(yield* service.getCachedModels(INSTANCE_ID)).toEqual(result.models);
-        expect(refreshedInstances).toEqual([INSTANCE_ID]);
+        const settings = yield* ServerSettingsModule.ServerSettingsService;
+        yield* service.refreshModels({ instanceId: INSTANCE_ID });
+        expect((yield* settings.getSettings).providerInstances[INSTANCE_ID]?.config).toMatchObject({
+          modelsFetched: true,
+          customModels: [],
+        });
+        expect((yield* service.refreshModels({ instanceId: INSTANCE_ID })).models).toEqual([]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("rejects a stale refresh when a concurrent edit wins the settings write lock", () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("api");
+      const config = { apiKey: "sk-test", modelsFetched: true, customModels: ["gpt-5-test"] };
+      const edited = { ...config, customModels: [{ slug: "gpt-5-test", name: "User edit" }] };
+      for (const id of ["gpt-5-new", "gpt-5-test"]) {
+        const refreshed: ProviderInstanceId[] = [];
+        const layer = makeTestLayer({
+          providerInstances: { [INSTANCE_ID]: { driver, config } },
+          beforeWrite: (settings) =>
+            settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: INSTANCE_ID,
+              instance: { driver, config: edited },
+            }),
+          httpHandler: () => Response.json({ data: [{ id }] }),
+          onRefreshInstance: (instanceId) => refreshed.push(instanceId),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ApiBalanceService.ApiBalanceService;
+          const error = yield* service.refreshModels({ instanceId: INSTANCE_ID }).pipe(Effect.flip);
+          expect(error.detail).toBe("API provider settings changed. Refresh models again.");
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          expect((yield* settings.getSettings).providerInstances[INSTANCE_ID]?.config).toEqual(
+            edited,
+          );
+          expect(yield* service.getCachedModels(INSTANCE_ID)).toEqual([]);
+          expect(refreshed).toEqual([]);
+        }).pipe(Effect.provide(layer));
+      }
+    }),
+  );
+
+  it.effect("does not publish models when saving the provider fails", () =>
+    Effect.gen(function* () {
+      const writeError = new ServerSettingsError({ operation: "write-file", settingsPath: "test" });
+      const refreshed: ProviderInstanceId[] = [];
+      const layer = makeTestLayer({
+        providerInstances: {
+          [INSTANCE_ID]: { driver: ProviderDriverKind.make("api"), config: { apiKey: "sk-test" } },
+        },
+        beforeWrite: () => Effect.fail(writeError),
+        httpHandler: () => Response.json({ data: [{ id: "gpt-5-test" }] }),
+        onRefreshInstance: (id) => refreshed.push(id),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ApiBalanceService.ApiBalanceService;
+        const error = yield* service.refreshModels({ instanceId: INSTANCE_ID }).pipe(Effect.flip);
+        expect(error._tag).toBe("ApiProviderError");
+        expect(error.cause).toBe(writeError);
+        expect(yield* service.getCachedModels(INSTANCE_ID)).toEqual([]);
+        expect(refreshed).toEqual([]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -282,8 +418,7 @@ describe("ApiBalanceService", () => {
   it.effect("invalidates cached balances and cached models when config fingerprint changes", () =>
     Effect.gen(function* () {
       let balanceCalls = 0;
-      const settingsRef = yield* Ref.make<ServerSettings>({
-        ...DEFAULT_SERVER_SETTINGS,
+      const layer = makeTestLayer({
         providerInstances: {
           [INSTANCE_ID]: {
             driver: ProviderDriverKind.make("api"),
@@ -295,10 +430,6 @@ describe("ApiBalanceService", () => {
             },
           },
         },
-      });
-      const layer = makeTestLayer({
-        providerInstances: {},
-        settingsRef,
         httpHandler: (request) => {
           if (request.url.endsWith("/models")) {
             return new Response(JSON.stringify({ data: [{ id: "gpt-4.1" }] }), {
@@ -321,20 +452,18 @@ describe("ApiBalanceService", () => {
         ]);
 
         // Update baseUrl -> cached balance resets to unchecked and cached models invalidate.
-        yield* Ref.update(settingsRef, (current) => ({
-          ...current,
-          providerInstances: {
-            [INSTANCE_ID]: {
-              driver: ProviderDriverKind.make("api"),
-              config: {
-                preset: "openai",
-                apiKey: "sk-key-1",
-                baseUrl: "https://gateway-b.example/v1",
-                extraHeaders: [{ key: "X-Tenant", value: "tenant-a" }],
-              },
-            },
-          },
-        }));
+        const settings = yield* ServerSettingsModule.ServerSettingsService;
+        const gatewayConfig = {
+          preset: "openai",
+          apiKey: "sk-key-1",
+          baseUrl: "https://gateway-b.example/v1",
+          extraHeaders: [{ key: "X-Tenant", value: "tenant-a" }],
+        };
+        yield* settings.updateProviderInstance({
+          operation: "upsert",
+          instanceId: INSTANCE_ID,
+          instance: { driver: ProviderDriverKind.make("api"), config: gatewayConfig },
+        });
         expect((yield* service.getBalances()).balances[0]?.status).toBe("unchecked");
         expect(yield* service.getCachedModels(INSTANCE_ID)).toEqual([]);
 
@@ -343,20 +472,14 @@ describe("ApiBalanceService", () => {
         expect(balanceCalls).toBe(2);
 
         // Changing extraHeaders also invalidates cached balance.
-        yield* Ref.update(settingsRef, (current) => ({
-          ...current,
-          providerInstances: {
-            [INSTANCE_ID]: {
-              driver: ProviderDriverKind.make("api"),
-              config: {
-                preset: "openai",
-                apiKey: "sk-key-1",
-                baseUrl: "https://gateway-b.example/v1",
-                extraHeaders: [{ key: "X-Tenant", value: "tenant-b" }],
-              },
-            },
+        yield* settings.updateProviderInstance({
+          operation: "upsert",
+          instanceId: INSTANCE_ID,
+          instance: {
+            driver: ProviderDriverKind.make("api"),
+            config: { ...gatewayConfig, extraHeaders: [{ key: "X-Tenant", value: "tenant-b" }] },
           },
-        }));
+        });
         expect((yield* service.getBalances()).balances[0]?.status).toBe("unchecked");
       }).pipe(Effect.provide(layer));
     }),

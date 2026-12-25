@@ -32,6 +32,8 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { type EnvironmentPresentation, useEnvironments } from "../../state/environments";
 import { environmentSession } from "../../state/session";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { CustomModelSheet } from "./CustomModelSheet";
 import { ProviderModelList } from "./ProviderModelList";
@@ -136,6 +138,11 @@ function ProviderModels(props: {
   const m = useMessages();
   const { environment, instanceId, notice } = props;
   const provider = useProviderModels(environment, instanceId, props.readOnly);
+  const fetchModels = useAtomCommand(serverEnvironment.refreshApiProviderModels, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [fetchingModels, setFetchingModels] = useState(false);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<CustomModelMode | null>(null);
   const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -149,6 +156,13 @@ function ProviderModels(props: {
   }
   const { description, lists, locks, providers, settings, saveInstance, write } = provider;
   const { driver } = description.row;
+  const config = description.instance.config;
+  const preset =
+    driver === "api" && config && typeof config === "object" && "preset" in config
+      ? config.preset
+      : undefined;
+  const apiPreset =
+    preset === "openai" || preset === "anthropic" || preset === "gemini" ? preset : undefined;
   const listing = listProviderModels(lists, held, query);
   const saveCustomModels = (next: typeof lists.customModels) =>
     saveInstance(withCustomModels(description.instance, next));
@@ -168,7 +182,31 @@ function ProviderModels(props: {
           note={providerModelsNote(locks, driver, environment.label, listing.rows, m)}
           canHide={locks.lists === null}
           canStar={locks.favorites === null}
-          customModels={supportsCustomModels(driver) ? locks.customModels === null : null}
+          customModels={
+            supportsCustomModels(driver) ? locks.customModels === null && !fetchingModels : null
+          }
+          canFetchModels={locks.customModels === null && locks.lists === null && !fetchingModels}
+          fetchingModels={fetchingModels}
+          onFetchModels={
+            driver === "api" &&
+            environment.serverConfig.environment.capabilities.apiProviders === true
+              ? () => {
+                  setFetchingModels(true);
+                  void fetchModels({
+                    environmentId: environment.environmentId,
+                    input: { instanceId },
+                  })
+                    .then((result) => {
+                      if (result._tag !== "Success")
+                        Dialog.alert(
+                          gt`Could not fetch models.`,
+                          gt`The connection dropped before this finished.`,
+                        );
+                    })
+                    .finally(() => setFetchingModels(false));
+                }
+              : undefined
+          }
           onAdd={() => setEditing({ kind: "add" })}
           onEdit={(slug) => {
             const entry = lists.customModels.find((model) => model.slug === slug);
@@ -219,6 +257,7 @@ function ProviderModels(props: {
         <CustomModelSheet
           mode={editing}
           driver={driver}
+          apiPreset={apiPreset}
           environmentLabel={environment.label}
           connected={notice === null}
           lock={locks.customModels}

@@ -97,10 +97,10 @@ function ModelForm({ form, page }: FormProps) {
   const m = useMessages();
   const navigation = useSettingsNavigation();
   const { id, mode, draft, problem, saving } = form;
-  const { driver, models, customModels } = page;
+  const { driver, models, customModels, apiPreset } = page;
   const [scrollTo, setScrollTo] = useState<{ readonly key: string } | null>(null);
   const finished = useRef(false);
-  const presets = optionPresets(driver, m);
+  const presets = optionPresets(driver, m, apiPreset);
   const settled = settleCustomModel(mode, draft, models, customModels, form.sent, m);
   const locked = isLocked({ form, page });
 
@@ -225,7 +225,7 @@ function ModelForm({ form, page }: FormProps) {
       >
         <FieldRow
           label={m(msg("Model ID"))}
-          placeholder={customModelPlaceholder(driver)}
+          placeholder={customModelPlaceholder(driver, apiPreset)}
           defaultValue={draft.slug}
           verbatim
           disabled={locked || mode.kind === "edit"}
@@ -292,7 +292,8 @@ function ModelForm({ form, page }: FormProps) {
             navigation.push("CustomModelOption", { optionKey: added.key });
           }}
         />
-        {optionSources(models).length === 0 ? null : (
+        {optionSources(models, mode.kind === "edit" ? mode.entry.slug : undefined).length ===
+        0 ? null : (
           <ActionRow
             key="copy"
             icon="doc.on.doc"
@@ -326,7 +327,7 @@ export function CustomModelOptionScreen() {
   if (opened === null || option === undefined) return <Closing />;
   const { id } = opened.form;
   const locked = isLocked(opened);
-  const presets = optionPresets(opened.page.driver, m);
+  const presets = optionPresets(opened.page.driver, m, opened.page.apiPreset);
   const preset = presets.find((candidate) => candidate.id === option.id);
   const change = (patch: Parameters<typeof withOption>[2]) =>
     changeCustomModel(id, (draft) => withOption(draft, optionKey, patch));
@@ -511,9 +512,10 @@ export function CustomModelCopyScreen() {
   if (opened === null) return <Closing />;
   const { form, page } = opened;
   const needle = foldSearchText(query.trim());
-  const matches = optionSources(page.models).filter(({ name, slug }) =>
-    foldSearchText(`${name} ${slug}`).includes(needle),
-  );
+  const matches = optionSources(
+    page.models,
+    form.mode.kind === "edit" ? form.mode.entry.slug : undefined,
+  ).filter(({ name, slug }) => foldSearchText(`${name} ${slug}`).includes(needle));
   const shown = showAll ? matches : matches.slice(0, SHOWN_SOURCES);
   return (
     <SheetPage title={m(msg("Copy options"))}>
@@ -542,7 +544,9 @@ export function CustomModelCopyScreen() {
             disabled={isLocked(opened)}
             onPress={() => {
               dismissKeyboard();
-              changeCustomModel(form.id, (draft) => withCopiedOptions(draft, model, page.driver));
+              changeCustomModel(form.id, (draft) =>
+                withCopiedOptions(draft, model, page.driver, page.apiPreset),
+              );
               navigation.goBack();
             }}
           />

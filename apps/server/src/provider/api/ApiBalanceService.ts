@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import {
   ApiProviderError,
   type ApiProviderBalanceResult,
@@ -11,6 +12,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { ApiProviderSettings } from "@t3tools/contracts/settings";
 import { isSecretReference, settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { readCustomModelEntries } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,10 +27,19 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as ProviderRegistry from "../ProviderRegistry.ts";
 import { probeApiBalance, redactApiKey } from "./apiBalanceProbe.ts";
 import * as ApiModelCatalogCache from "./ApiModelCatalogCache.ts";
+import {
+  mergeFetchedApiCustomModels,
+  resolveApiModelCapabilities,
+} from "./apiModelCapabilities.ts";
 import { fetchApiModels, type ApiModelEntry } from "./apiModels.ts";
 import { API_PRESETS } from "./apiPresets.ts";
 
 const API_DRIVER_KIND = ProviderDriverKind.make("api");
+const REFERENCE_DRIVERS = {
+  anthropic: "claudeAgent",
+  openai: "codex",
+  gemini: "antigravity",
+} satisfies Record<ApiProviderPreset, string>;
 const MAX_RUNTIME_DETAIL_LENGTH = 240;
 const decodeApiProviderSettingsEffect = Schema.decodeEffect(ApiProviderSettings);
 const decodeApiProviderSettingsOption = Schema.decodeOption(ApiProviderSettings);
@@ -109,6 +120,7 @@ const make = Effect.gen(function* () {
           : "No API key configured."
         : undefined;
     return {
+      entry,
       decoded,
       resolved,
       apiKey,
@@ -225,23 +237,74 @@ const make = Effect.gen(function* () {
   const refreshModels = Effect.fn("ApiBalanceService.refreshModels")(function* (
     input: ApiProviderRefreshModelsInput,
   ) {
-    const { resolved, apiKey, missingKeyReason, resolvedFingerprint } = yield* loadResolvedInstance(
-      input.instanceId,
-    );
+    const { entry, decoded, resolved, apiKey, missingKeyReason, resolvedFingerprint } =
+      yield* loadResolvedInstance(input.instanceId);
     if (missingKeyReason !== undefined) {
       return yield* new ApiProviderError({ detail: missingKeyReason });
     }
-    const models = yield* fetchApiModels({
+    const fetchedModels = yield* fetchApiModels({
       preset: resolved.preset,
       apiKey,
       baseUrl: resolved.baseUrl || undefined,
       modelsEndpointOverride: resolved.modelsEndpointOverride || undefined,
       extraHeaders: resolved.extraHeaders,
-      customModels: resolved.customModels,
     }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.mapError((error) => new ApiProviderError({ detail: error.message })),
     );
+    const providers = Option.isSome(providerRegistry)
+      ? yield* providerRegistry.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const referenceModels = providers.flatMap((provider) =>
+      provider.driver === REFERENCE_DRIVERS[decoded.preset] ||
+      provider.instanceId === input.instanceId
+        ? provider.models
+        : [],
+    );
+    const customModels = mergeFetchedApiCustomModels({
+      existingCustomModels: decoded.customModels,
+      fetchedModels,
+      resolveCapabilities: (slug) =>
+        resolveApiModelCapabilities(decoded.preset, slug, referenceModels),
+    });
+    const needsWrite =
+      !decoded.modelsFetched || customModels.length !== decoded.customModels.length;
+    let guardPassed = false;
+    yield* settingsService
+      .updateProviderInstance(
+        {
+          operation: "upsert",
+          instanceId: input.instanceId,
+          instance: {
+            ...entry,
+            config: {
+              ...(entry.config && typeof entry.config === "object" ? entry.config : {}),
+              customModels,
+              modelsFetched: true,
+            },
+          },
+        },
+        {},
+        (snapshot) => {
+          // Even a refresh with no new models must validate its cache against the locked snapshot.
+          guardPassed = NodeUtil.isDeepStrictEqual(
+            snapshot.providerInstances[input.instanceId],
+            entry,
+          );
+          return guardPassed && needsWrite;
+        },
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ApiProviderError({ detail: "Could not save API provider models.", cause }),
+        ),
+      );
+    if (!guardPassed) {
+      return yield* new ApiProviderError({
+        detail: "API provider settings changed. Refresh models again.",
+      });
+    }
+    const models = readCustomModelEntries(customModels).map(({ slug, name }) => ({ slug, name }));
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     yield* modelCatalogCache.set(input.instanceId, resolvedFingerprint, models);
     if (Option.isSome(providerRegistry)) {
@@ -249,7 +312,7 @@ const make = Effect.gen(function* () {
     }
     return {
       instanceId: input.instanceId,
-      models: [...models],
+      models,
       checkedAt,
     } satisfies ApiProviderRefreshModelsResult;
   });

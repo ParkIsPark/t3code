@@ -240,6 +240,11 @@ export function getAppModelOptionsForInstance(
       slug: custom.slug,
       name: custom.name,
       isCustom: true,
+      ...(entry.models.some(
+        (model) => model.isCustom && model.slug === custom.slug && model.isDefault,
+      )
+        ? { isDefault: true }
+        : {}),
       ...(shortName ? { shortName } : {}),
     });
   }

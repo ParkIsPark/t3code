@@ -143,23 +143,31 @@ export function scopeClaudeModelCatalog(
       },
     };
   });
-  const builtInSlugs = new Set(builtInModels.map((entry) => entry.model.slug));
-  const customCatalogModels: Array<ClaudeCatalogModel> = [];
+  const models = new Map(builtInModels.map((entry) => [entry.model.slug, entry]));
   for (const entry of customEntries) {
-    if (!entry.capabilities || builtInSlugs.has(entry.slug)) continue;
-    customCatalogModels.push({
+    if (!entry.capabilities) continue;
+    const capabilities = withUltracodeToggle(entry.capabilities);
+    const builtIn = models.get(entry.slug);
+    if (builtIn) {
+      models.set(entry.slug, {
+        ...builtIn,
+        model: { ...builtIn.model, capabilities },
+      });
+      continue;
+    }
+    models.set(entry.slug, {
       model: {
         slug: entry.slug,
         name: entry.name,
         isCustom: true,
-        capabilities: withUltracodeToggle(entry.capabilities),
+        capabilities,
       },
       runtime: {},
       compatibility: {},
     });
   }
 
-  return { models: [...builtInModels, ...customCatalogModels] };
+  return { models: [...models.values()] };
 }
 
 const CLAUDE_EFFORT_LABELS: Readonly<Record<string, string>> = {

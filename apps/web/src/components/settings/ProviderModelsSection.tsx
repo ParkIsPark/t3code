@@ -1,3 +1,4 @@
+import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, StarIcon, XIcon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 import { memo, useEffect, useId, useRef, useState } from "react";
@@ -43,6 +44,7 @@ function nextHiddenModelsForBulkToggle(
 interface ProviderModelsSectionProps {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind | null;
+  readonly apiPreset?: ApiProviderPreset | undefined;
   readonly models: ReadonlyArray<ServerProviderModel>;
   readonly customModels: ReadonlyArray<CustomModelDefinition>;
   readonly canManageCustomModels: boolean;
@@ -64,6 +66,7 @@ interface ProviderModelsSectionProps {
 export function ProviderModelsSection({
   instanceId,
   driverKind,
+  apiPreset,
   models,
   customModels,
   canManageCustomModels,
@@ -159,15 +162,23 @@ export function ProviderModelsSection({
     setIsAdding(false);
   };
 
-  const handleRemove = (slug: string) => {
-    if (!canManageCustomModels) return;
+  const removingRef = useRef(false);
+  const handleRemove = async (slug: string) => {
+    if (!canManageCustomModels || removingRef.current) return;
+    removingRef.current = true;
     if (editingSlug === slug) {
       editAttemptRef.current += 1;
       setEditingSlug(null);
     }
-    void onChange(customModels.filter((entry) => entry.slug !== slug));
-    onModelOrderChange(modelOrder.filter((model) => model !== slug));
-    onFavoriteModelsChange(favoriteModels.filter((model) => model !== slug));
+    try {
+      const saved = await onChange(customModels.filter((entry) => entry.slug !== slug));
+      if (saved) {
+        onModelOrderChange(modelOrder.filter((model) => model !== slug));
+        onFavoriteModelsChange(favoriteModels.filter((model) => model !== slug));
+      }
+    } finally {
+      removingRef.current = false;
+    }
     setError(null);
   };
 
@@ -311,7 +322,7 @@ export function ProviderModelsSection({
           const { model, group } = row;
           const startsGroup = shown[index - 1]?.group !== group;
           const editingEntry =
-            canManageCustomModels && model.isCustom && editingSlug === model.slug
+            model.isCustom && editingSlug === model.slug
               ? customModels.find((entry) => entry.slug === model.slug)
               : undefined;
           return (
@@ -332,7 +343,9 @@ export function ProviderModelsSection({
                   instanceId={instanceId}
                   driverKind={driverKind}
                   entry={editingEntry}
-                  builtInModels={builtInModels}
+                  apiPreset={apiPreset}
+                  builtInModels={builtInModels.length > 0 ? builtInModels : models}
+                  saveDisabled={!canManageCustomModels}
                   onSave={(next) => void handleSaveEdit(next)}
                   onDraftChange={() => {
                     editAttemptRef.current += 1;
@@ -375,7 +388,7 @@ export function ProviderModelsSection({
               event.preventDefault();
               void handleAdd();
             }}
-            placeholder={customModelPlaceholder(driverKind)}
+            placeholder={customModelPlaceholder(driverKind, apiPreset)}
             spellCheck={false}
           />
           <div className="flex shrink-0 gap-2">

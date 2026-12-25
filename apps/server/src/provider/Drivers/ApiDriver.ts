@@ -1,6 +1,6 @@
 import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import { TextGenerationError } from "@t3tools/contracts/git";
-import type { CustomModelSetting } from "@t3tools/contracts/model";
+import type { CustomModelSetting, ModelCapabilities } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderRef,
@@ -58,6 +58,7 @@ import {
   makeApiIsolatedExec,
   scrubApiCredentialEnvironment,
 } from "../api/apiIsolatedExec.ts";
+import { resolveApiModelCapabilities } from "../api/apiModelCapabilities.ts";
 import type { ApiModelEntry } from "../api/apiModels.ts";
 import { API_PRESETS } from "../api/apiPresets.ts";
 import { AntigravityDriver, type AntigravityDriverEnv } from "./AntigravityDriver.ts";
@@ -101,7 +102,7 @@ function customEndpointOrigin(preset: ApiProviderPreset, baseUrl: string): strin
 
 function selectDefaultModelIndex(
   preset: ApiProviderPreset,
-  models: ReadonlyArray<ServerProviderModel>,
+  models: ReadonlyArray<ApiModelEntry>,
 ): number {
   const preferredSlug = API_PRESETS[preset].models[0];
   if (preferredSlug !== undefined) {
@@ -109,16 +110,13 @@ function selectDefaultModelIndex(
     if (exactIndex !== -1) return exactIndex;
   }
   const preferredPattern = PREFERRED_DEFAULT_PATTERNS[preset];
-  const flagshipIndex = models.findIndex(
-    (model) => !model.isCustom && preferredPattern.test(model.slug),
-  );
-  if (flagshipIndex !== -1) return flagshipIndex;
-  const firstBuiltInIndex = models.findIndex((model) => !model.isCustom);
-  return firstBuiltInIndex !== -1 ? firstBuiltInIndex : 0;
+  const flagshipIndex = models.findIndex((model) => preferredPattern.test(model.slug));
+  return flagshipIndex !== -1 ? flagshipIndex : 0;
 }
 
 export function buildApiProviderModels(input: {
   readonly preset: ApiProviderPreset;
+  readonly modelsFetched: boolean;
   readonly cachedModels: ReadonlyArray<ApiModelEntry>;
   readonly customModels: ReadonlyArray<CustomModelSetting>;
   readonly delegatedModels?: ReadonlyArray<ServerProviderModel> | undefined;
@@ -126,55 +124,35 @@ export function buildApiProviderModels(input: {
   const delegatedBySlug = new Map(
     (input.delegatedModels ?? []).map((model) => [model.slug, model] as const),
   );
-  const models = new Map<string, ServerProviderModel>();
-  const baseEntries: ReadonlyArray<ApiModelEntry> =
-    input.cachedModels.length > 0
-      ? input.cachedModels
-      : API_PRESETS[input.preset].models.map((slug) => ({ slug, name: slug }));
+  const customEntries = readCustomModelEntries(input.customModels);
+  const useSavedCustomModels = input.modelsFetched || customEntries.length > 0;
+  const entries: ReadonlyArray<ApiModelEntry & { capabilities?: ModelCapabilities | null }> =
+    useSavedCustomModels
+      ? customEntries
+      : input.cachedModels.length > 0
+        ? input.cachedModels
+        : API_PRESETS[input.preset].models.map((slug) => ({ slug, name: slug }));
 
-  for (const entry of baseEntries) {
+  const defaultIndex = selectDefaultModelIndex(input.preset, entries);
+  return entries.map((entry, index) => {
     const delegated = delegatedBySlug.get(entry.slug);
-    models.set(entry.slug, {
+    return {
       slug: entry.slug,
       name: entry.name,
-      isCustom: false,
+      isCustom: useSavedCustomModels,
+      ...(index === defaultIndex ? { isDefault: true } : {}),
       ...(delegated?.supportsTextGeneration === undefined
         ? {}
         : { supportsTextGeneration: delegated.supportsTextGeneration }),
       ...(delegated?.supportsAudioInput === undefined
         ? {}
         : { supportsAudioInput: delegated.supportsAudioInput }),
-      capabilities: delegated?.capabilities ?? null,
-    });
-  }
-
-  for (const entry of readCustomModelEntries(input.customModels)) {
-    const existing = models.get(entry.slug);
-    if (existing !== undefined) {
-      models.set(entry.slug, {
-        ...existing,
-        ...(entry.name !== entry.slug ? { name: entry.name } : {}),
-        ...(entry.capabilities !== undefined ? { capabilities: entry.capabilities } : {}),
-      });
-      continue;
-    }
-    const delegated = delegatedBySlug.get(entry.slug);
-    models.set(entry.slug, {
-      slug: entry.slug,
-      name: entry.name,
-      isCustom: true,
-      capabilities: entry.capabilities ?? delegated?.capabilities ?? null,
-    });
-  }
-
-  const list = [...models.values()];
-  if (list.length > 0 && !list.some((model) => model.isDefault === true)) {
-    const defaultIndex = selectDefaultModelIndex(input.preset, list);
-    return list.map((model, index) =>
-      index === defaultIndex ? { ...model, isDefault: true } : model,
-    );
-  }
-  return list;
+      capabilities: useSavedCustomModels
+        ? (entry.capabilities ?? null)
+        : (delegated?.capabilities ??
+          resolveApiModelCapabilities(input.preset, entry.slug, input.delegatedModels)),
+    };
+  });
 }
 
 function rewriteProviderRef(
@@ -703,6 +681,7 @@ function missingKeyTextGeneration(): ProviderTextGeneration {
 
 export function stampApiProviderSnapshot(input: {
   readonly raw: ServerProvider;
+  readonly modelsFetched: boolean;
   readonly instanceId: ProviderInstance["instanceId"];
   readonly displayName: string;
   readonly accentColor: string | undefined;
@@ -723,6 +702,7 @@ export function stampApiProviderSnapshot(input: {
   };
   const models = buildApiProviderModels({
     preset: input.preset,
+    modelsFetched: input.modelsFetched,
     cachedModels: input.cachedModels,
     customModels: input.customModels,
     delegatedModels: input.raw.models,
@@ -947,6 +927,7 @@ export const ApiDriver: ProviderDriver<ApiProviderSettings, ApiDriverEnv> = {
       const cachedModels = yield* modelCatalogCache.get(instanceId, configFingerprint);
       return stampApiProviderSnapshot({
         raw,
+        modelsFetched: config.modelsFetched,
         instanceId,
         displayName: resolvedDisplayName,
         accentColor,

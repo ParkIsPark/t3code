@@ -84,3 +84,29 @@ it("names the custom model field and links its error for screen readers", async 
   await expect.element(input).toHaveAttribute("aria-invalid", "true");
   await expect.element(input).toHaveAccessibleDescription("Enter a model slug.");
 });
+
+it("edits and removes an Anthropic API model", async () => {
+  const model = { slug: "api-model", name: "api-model", capabilities: null };
+  const onChange = vi.fn(async () => true);
+  await using screen = await render(
+    section({
+      driverKind: ProviderDriverKind.make("api"),
+      apiPreset: "anthropic",
+      models: [{ ...model, isCustom: true }],
+      customModels: [model],
+      onChange,
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Edit api-model" }));
+  await userEvent.click(screen.getByRole("button", { name: "Fast Mode" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
+  expect(onChange).toHaveBeenCalledWith([
+    expect.objectContaining({
+      capabilities: expect.objectContaining({
+        optionDescriptors: [expect.objectContaining({ id: "fastMode" })],
+      }),
+    }),
+  ]);
+  await userEvent.click(screen.getByRole("button", { name: "Remove api-model" }));
+  expect(onChange).toHaveBeenLastCalledWith([]);
+});

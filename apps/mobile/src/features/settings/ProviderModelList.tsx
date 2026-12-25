@@ -104,6 +104,9 @@ export function ProviderModelList(props: {
   /** Whether custom models can be changed, or null where the provider has none. */
   readonly customModels: boolean | null;
   readonly onAdd: () => void;
+  readonly canFetchModels?: boolean | undefined;
+  readonly onFetchModels?: (() => void) | undefined;
+  readonly fetchingModels?: boolean | undefined;
   readonly onEdit: (slug: string) => void;
   readonly onMove: (slug: string, to: number) => void;
   readonly onHideAll: (hidden: boolean) => void;
@@ -260,6 +263,16 @@ export function ProviderModelList(props: {
                       onPress={props.onAdd}
                     />
                   )}
+                  {props.onFetchModels ? (
+                    <ListActionRow
+                      icon="arrow.clockwise"
+                      label={props.fetchingModels ? gt`Fetching...` : gt`Fetch models`}
+                      disabled={
+                        !(props.canFetchModels ?? Boolean(customModels)) || props.fetchingModels
+                      }
+                      onPress={props.onFetchModels}
+                    />
+                  ) : null}
                   {builtIn.length === 0 ? null : (
                     <ListActionRow
                       icon={allBuiltInHidden ? "eye" : "eye.slash"}

@@ -8,6 +8,7 @@ import {
   hideModelsPatch,
   listProviderModels,
   moveProviderModel,
+  providerModelsForDisplay,
   outstandingModelWrites,
   settleModelWrite,
 } from "./providerModels.ts";
@@ -66,4 +67,13 @@ describe("provider models", () => {
     expect(outstandingModelWrites(answered, settings)).toBe(answered);
     expect(outstandingModelWrites(answered, applyServerSettingsPatch(settings, patch))).toEqual([]);
   });
+});
+
+it("preserves a live custom default model", () => {
+  expect(
+    providerModelsForDisplay(
+      [{ ...model("custom", true), isDefault: true }],
+      [{ slug: "custom", name: "custom", capabilities: null }],
+    ),
+  ).toMatchObject([{ slug: "custom", isCustom: true, isDefault: true }]);
 });

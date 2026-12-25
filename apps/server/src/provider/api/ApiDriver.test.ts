@@ -69,65 +69,94 @@ describe("ApiDriver", () => {
     });
   });
 
-  it("merges cached fetched models, custom models, and prefers preset default model over alphabetical first", () => {
-    const fallbackOnly = buildApiProviderModels({
-      preset: "anthropic",
-      cachedModels: [],
-      customModels: ["claude-my-alias"],
-    });
-    expect(
-      fallbackOnly.map((model) => ({
-        slug: model.slug,
-        isDefault: model.isDefault,
-        isCustom: model.isCustom,
-      })),
-    ).toEqual([
-      { slug: "claude-haiku-4-5", isDefault: true, isCustom: false },
-      { slug: "claude-my-alias", isDefault: undefined, isCustom: true },
-    ]);
-
-    const withFetched = buildApiProviderModels({
+  it("keeps deleted models out of saved lists even when the cache or preset includes them", () => {
+    const edited = {
+      optionDescriptors: [{ type: "boolean", id: "custom", label: "Custom" }],
+    } as const;
+    const models = buildApiProviderModels({
       preset: "openai",
-      cachedModels: [
-        { slug: "chatgpt-4o-latest", name: "ChatGPT 4o" },
-        { slug: "gpt-4.1", name: "GPT-4.1" },
-        { slug: "gpt-4o-mini", name: "GPT-4o mini" },
+      modelsFetched: true,
+      cachedModels: [{ slug: "gpt-4o-mini", name: "Deleted" }],
+      customModels: [
+        "custom-router-model",
+        { slug: "gpt-5-test", name: "My model", capabilities: edited },
       ],
-      customModels: [{ slug: "gpt-4.1", name: "My GPT-4.1" }, "custom-router-model"],
+      delegatedModels: [
+        {
+          slug: "gpt-5-test",
+          name: "Original",
+          isCustom: false,
+          supportsTextGeneration: false,
+          supportsAudioInput: true,
+          capabilities: { optionDescriptors: [] },
+        },
+      ],
     });
-    expect(
-      withFetched.map((model) => ({
-        slug: model.slug,
-        name: model.name,
-        isCustom: model.isCustom,
-        isDefault: model.isDefault,
-      })),
-    ).toEqual([
-      { slug: "chatgpt-4o-latest", name: "ChatGPT 4o", isCustom: false, isDefault: undefined },
-      { slug: "gpt-4.1", name: "My GPT-4.1", isCustom: false, isDefault: undefined },
-      { slug: "gpt-4o-mini", name: "GPT-4o mini", isCustom: false, isDefault: true },
+    expect(models).toEqual([
       {
         slug: "custom-router-model",
         name: "custom-router-model",
         isCustom: true,
-        isDefault: undefined,
+        capabilities: null,
+      },
+      {
+        slug: "gpt-5-test",
+        name: "My model",
+        isCustom: true,
+        isDefault: true,
+        supportsTextGeneration: false,
+        supportsAudioInput: true,
+        capabilities: edited,
       },
     ]);
+    const withoutCache = buildApiProviderModels({
+      preset: "anthropic",
+      modelsFetched: false,
+      cachedModels: [],
+      customModels: ["claude-sonnet-test"],
+      delegatedModels: [
+        { slug: "claude-sonnet-test", name: "Sonnet", isCustom: false, capabilities: edited },
+      ],
+    });
+    expect(withoutCache).toMatchObject([
+      { slug: "claude-sonnet-test", isCustom: true, isDefault: true, capabilities: null },
+    ]);
+  });
 
-    const flagshipFallback = buildApiProviderModels({
+  it("uses cache or preset only before the first fetch and keeps the last model deleted", () => {
+    const cached = buildApiProviderModels({
       preset: "openai",
+      modelsFetched: false,
       cachedModels: [
         { slug: "chatgpt-4o-latest", name: "ChatGPT 4o" },
         { slug: "gpt-5.4", name: "GPT-5.4" },
       ],
       customModels: [],
     });
-    expect(flagshipFallback.find((model) => model.isDefault)?.slug).toBe("gpt-5.4");
+    expect(cached.find((model) => model.isDefault)?.slug).toBe("gpt-5.4");
+    expect(cached[1]?.capabilities?.optionDescriptors?.[0]?.id).toBe("reasoningEffort");
+    expect(
+      buildApiProviderModels({
+        preset: "anthropic",
+        modelsFetched: false,
+        cachedModels: [],
+        customModels: [],
+      }),
+    ).toMatchObject([{ slug: "claude-haiku-4-5", isDefault: true, isCustom: false }]);
+    expect(
+      buildApiProviderModels({
+        preset: "anthropic",
+        modelsFetched: true,
+        cachedModels: [],
+        customModels: [],
+      }),
+    ).toEqual([]);
   });
 
   it("stamps api identity, warns on empty apiKey, and marks ready when installed with key", () => {
     const emptyKeySnapshot = stampApiProviderSnapshot({
       raw: makeRawSnapshot(),
+      modelsFetched: false,
       instanceId: INSTANCE_ID,
       displayName: "OpenAI API",
       accentColor: "#10a37f",
@@ -151,6 +180,7 @@ describe("ApiDriver", () => {
 
     const readySnapshot = stampApiProviderSnapshot({
       raw: makeRawSnapshot(),
+      modelsFetched: true,
       instanceId: INSTANCE_ID,
       displayName: "Proxy OpenAI",
       accentColor: undefined,
@@ -170,7 +200,7 @@ describe("ApiDriver", () => {
       label: "OpenAI API",
       endpoint: "https://gateway.example",
     });
-    expect(readySnapshot.models.map((model) => model.slug)).toEqual(["gpt-4.1"]);
+    expect(readySnapshot.models).toEqual([]);
   });
 
   it("rewrites delegated adapter events to carry the api driver kind", () => {

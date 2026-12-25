@@ -286,6 +286,34 @@ describe("Claude model catalog", () => {
     },
   );
 
+  it("uses saved options on a built-in slug while retaining the Claude runtime profile", () => {
+    const original = catalogFromManifest(manifest());
+    const slug = "claude-synthetic-next";
+    const scoped = scopeClaudeModelCatalog(original, [
+      {
+        slug,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Reasoning",
+              type: "select",
+              options: [
+                { id: "gentle", label: "Gentle", isDefault: true },
+                { id: "extreme", label: "Extreme" },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    assert.strictEqual(resolveClaudeCatalogEffort(scoped, slug, "gentle"), "gentle");
+    assert.strictEqual(resolveClaudeCatalogEffort(original, slug, "gentle"), "extreme");
+    assert.strictEqual(normalizeClaudeCatalogEffort(scoped, "extreme", slug), "high");
+    assert.deepStrictEqual(resolveClaudeModelsForVersion(scoped, "3.1.0"), []);
+    assert.strictEqual(resolveClaudeModelsForVersion(scoped, "3.2.0").length, 1);
+  });
+
   it("appends custom models with their own descriptors and keeps bare slugs opaque", () => {
     const catalog = scopeClaudeModelCatalog(catalogFromManifest(manifest()), [
       "synthetic",

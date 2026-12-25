@@ -1,3 +1,4 @@
+import type { ApiProviderPreset } from "@t3tools/contracts/apiProvider";
 import {
   type customModelCloseQuestion,
   type CustomModelDraft,
@@ -24,6 +25,7 @@ export interface CustomModelPage {
   readonly key: string;
   readonly connected: boolean;
   readonly driver: ProviderDriverKind;
+  readonly apiPreset?: ApiProviderPreset | undefined;
   readonly environmentLabel: string;
   /** Why custom models can't be changed, which can start while the form is open. */
   readonly lock: string | Msg | null;

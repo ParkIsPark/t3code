@@ -76,6 +76,7 @@ export function providerModelsForDisplay(
         slug,
         name,
         isCustom: true,
+        ...(liveCustom.get(slug)?.isDefault ? { isDefault: true } : {}),
         capabilities: capabilities ?? liveCustom.get(slug)?.capabilities ?? null,
       })),
   ];

@@ -8,7 +8,11 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { deriveEffectiveComposerModelState } from "./composerDraftStore";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
 import { resolveComposerProviderSelection } from "./components/ChatView.logic";
-import { NO_PROVIDER_MODEL_SELECTION, providerInstanceEntriesFor } from "./providerInstances";
+import {
+  NO_PROVIDER_MODEL_SELECTION,
+  providerInstanceEntriesFor,
+  getDefaultProviderInstanceModel,
+} from "./providerInstances";
 import { resolveModelPickerSelectedModel } from "./components/chat/ModelPickerContent";
 import { deriveProviderInstanceEntries } from "./providerInstances";
 import {
@@ -754,4 +758,52 @@ describe("composer fallback to another instance of the same driver", () => {
     expect(traits.promptEffort).toBe("medium");
     expect(traits.modelOptionsForDispatch).toBeUndefined();
   });
+});
+
+it("keeps the live custom model default in picker options", () => {
+  const instanceId = ProviderInstanceId.make("claude_openrouter");
+  const settings = settingsWithProviderInstances();
+  const base = provider({ instanceId });
+  const entries = deriveProviderInstanceEntries([
+    {
+      ...base,
+      models: [
+        {
+          slug: "openai/gpt-5.5",
+          name: "openai/gpt-5.5",
+          isCustom: true,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+    },
+  ]);
+  expect(getAppModelOptionsForInstance(settings, entries[0]!)).toContainEqual(
+    expect.objectContaining({ slug: "openai/gpt-5.5", isDefault: true }),
+  );
+});
+
+it("uses the server default for an all-custom API provider", () => {
+  const instanceId = ProviderInstanceId.make("api-test");
+  const base = provider({ instanceId, provider: ProviderDriverKind.make("api") });
+  expect(
+    getDefaultProviderInstanceModel(
+      [
+        {
+          ...base,
+          models: [
+            { slug: "first", name: "first", isCustom: true, capabilities: null },
+            {
+              slug: "default",
+              name: "default",
+              isCustom: true,
+              isDefault: true,
+              capabilities: null,
+            },
+          ],
+        },
+      ],
+      instanceId,
+    ),
+  ).toBe("default");
 });
