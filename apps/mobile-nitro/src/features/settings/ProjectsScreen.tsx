@@ -24,7 +24,7 @@ import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
-import type { AddProjectRoutes, SettingsRoutes } from "../../routes.ts";
+import type { AddProjectRoutes, DetailRoutes, SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -46,7 +46,7 @@ import {
 } from "./controls.tsx";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection.tsx";
 
-type Navigation = StackNavigationProp<SettingsRoutes & AddProjectRoutes>;
+type Navigation = StackNavigationProp<SettingsRoutes & AddProjectRoutes & DetailRoutes>;
 
 const checkoutCount = (count: number, m: MessageResolver) =>
   m(
@@ -343,6 +343,22 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           disabled={trimmed === "" || trimmed === displayName || !members.every(connected)}
           onPress={() => void update({ title: trimmed })}
         />
+      </GroupedSection>
+      <GroupedSection title={m(msg("Project swarm board"))}>
+        {members.map((member) => (
+          <ActionRow
+            key={`${member.environmentId}:${member.id}`}
+            icon="rectangle.stack"
+            title={m(msg("Project swarm board"))}
+            onPress={() =>
+              navigation.push("ProjectSwarmBoard", {
+                environmentId: member.environmentId,
+                projectId: member.id,
+                projectTitle: member.title,
+              })
+            }
+          />
+        ))}
       </GroupedSection>
       <GroupedSection
         title={m(msg("Organize"))}

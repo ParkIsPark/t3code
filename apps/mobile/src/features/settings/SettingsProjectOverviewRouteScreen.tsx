@@ -19,7 +19,7 @@ import {
   type EnvironmentProject,
   shellSnapshotSequence,
 } from "@t3tools/client-runtime/state/shell";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -150,6 +150,7 @@ function ProjectOverviewContent(props: {
   const m = useMessages();
   const gt = useGT();
   const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
+  const navigation = useNavigation();
   const representative = props.members[0]!;
   const displayName = deriveProjectGroupLabel({
     groupKey: props.group.key,
@@ -384,6 +385,25 @@ function ProjectOverviewContent(props: {
             ) : null}
           </View>
         </View>
+      </SettingsSection>
+
+      <SettingsSection title={gt`Project swarm board`}>
+        {props.members.map((member) => (
+          <SettingsActionRow
+            key={`${member.environmentId}:${member.id}`}
+            icon="folder"
+            label={gt`Project swarm board`}
+            onPress={() =>
+              navigation.dispatch(
+                StackActions.push("ProjectSwarmBoard", {
+                  environmentId: member.environmentId,
+                  projectId: member.id,
+                  projectTitle: member.title,
+                }),
+              )
+            }
+          />
+        ))}
       </SettingsSection>
 
       {canOrganize ? (

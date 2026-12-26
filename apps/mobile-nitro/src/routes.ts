@@ -298,6 +298,11 @@ export type DetailRoutes = AddProjectRoutes & {
   /** Standalone Workflows runs list across connected environments. */
   Workflows: undefined;
   /** apps/mobile's WorkflowRun: one workflow run; `title` names it until the run loads. */
+  ProjectSwarmBoard: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly projectTitle?: string;
+  };
   WorkflowRun: {
     readonly environmentId: EnvironmentId;
     readonly runId: string;

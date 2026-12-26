@@ -21,6 +21,8 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type { PtsWatchersStatus } from "@t3tools/contracts/pts";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -31,6 +33,7 @@ import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { pts } from "../../state/pts.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -55,6 +58,8 @@ import {
   workflowSubjectLine,
 } from "./WorkflowSubject.tsx";
 import { WorkflowTimeline } from "./WorkflowTimeline.tsx";
+
+const noWatchers = Atom.make(AsyncResult.initial<PtsWatchersStatus>());
 
 // Module-level, so the field is focused when it mounts and not again on each render.
 function focusOnMount(input: TextInputRef | null) {
@@ -134,6 +139,36 @@ function QuestionCard(props: {
           onPress={() => openUrl(link.url)}
         />
       ))}
+      {view.abProposal === undefined ? null : (
+        <View
+          layout={{ gap: 8, padding: 12, borderWidth: 1 }}
+          style={{ borderColor: theme.border, cornerRadius: 8 }}
+        >
+          <Text fontSize={12} color={theme.muted}>
+            {view.abProposal.cadence === "weekly"
+              ? m(msg("Weekly renewal"))
+              : m(msg("Monthly retro"))}
+          </Text>
+          <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+            {m(msg("Option A"))}
+          </Text>
+          <Text fontSize={14} color={theme.foreground}>
+            {view.abProposal.optionA}
+          </Text>
+          <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
+            {m(msg("Option B"))}
+          </Text>
+          <Text fontSize={14} color={theme.foreground}>
+            {view.abProposal.optionB}
+          </Text>
+          <Text fontSize={12} color={theme.muted}>
+            {m(msg("Evidence"))}
+          </Text>
+          <Text fontSize={14} color={theme.foreground}>
+            {view.abProposal.evidenceSummary}
+          </Text>
+        </View>
+      )}
       <View layout={{ gap: 8, paddingTop: 4 }}>
         {view.choices.map((choice, index) => (
           <View key={choice.value} layout={{ gap: 4 }}>
@@ -196,6 +231,20 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const sessionId = useWorkflowSessionId(environmentId);
+  const renewal =
+    run.workflow === "pts-weekly-renewal" ||
+    run.workflow === "pts-monthly-retro" ||
+    node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId);
+  const watchersResult = useAtomValue(
+    renewal ? pts.ptsWatchersStatus({ environmentId, input: {} }) : noWatchers,
+  );
+  const watchers = AsyncResult.getOrElse(watchersResult, () => null);
+  const snapshot = watchers?.renewalWorkflows.recentSnapshots.find(
+    (entry) =>
+      entry.runId === run.runId ||
+      node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId === entry.id),
+  );
+  const canUndo = useAtomValue(pts.ptsUndoRenewalSnapshot.permissionAtom(environmentId));
   const subjectOpener = useWorkflowSubjectOpener(environmentId);
   const threadTarget = useWorkflowThreadTarget(environmentId);
   const openThread = useOpenWorkflowThread();
@@ -356,6 +405,30 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
+      {snapshot === undefined ? null : snapshot.revertedAt !== null ? (
+        <Text key="reverted" fontSize={14} color={theme.muted}>
+          {m(msg("Reverted"))}
+        </Text>
+      ) : (
+        <Button
+          key="undo"
+          label={m(msg("Undo applied change"))}
+          disabled={!canUndo || busy}
+          onPress={() =>
+            void act(async () =>
+              reportFailure(
+                mNow(msg("Could not undo the change")),
+                await runAtomCommand(
+                  appAtomRegistry,
+                  pts.ptsUndoRenewalSnapshot,
+                  { environmentId, input: { snapshotId: snapshot.id } },
+                  { reportFailure: false },
+                ),
+              ),
+            )
+          }
+        />
+      )}
       {feed === null ? (
         <>
           <Text key="loading" fontSize={14} color={theme.muted} layout={{ paddingLeft: 4 }}>

@@ -1,3 +1,4 @@
+import { ProjectSwarmBoardScreen } from "../features/pts/ProjectSwarmBoardScreen.tsx";
 import { msg } from "gt-i18n";
 import { createStackNavigator } from "nitro-ui-navigation";
 
@@ -281,6 +282,11 @@ export function detailScreens(m: MessageResolver) {
         options={{
           title: m(msg({ context: "navigation tab, durable workflow runs" })`Workflows`),
         }}
+      />
+      <DetailStack.Screen
+        name="ProjectSwarmBoard"
+        component={ProjectSwarmBoardScreen}
+        options={{ title: m(msg("Project swarm board")) }}
       />
       <DetailStack.Screen
         name="WorkflowRun"

@@ -32,6 +32,7 @@ import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { pts } from "../../state/pts";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -119,6 +120,25 @@ function QuestionCard(props: {
           onPress={() => void tryOpenExternalUrl(link.url)}
         />
       ))}
+      {view.abProposal === undefined ? null : (
+        <View className="gap-2 rounded-lg border border-border p-3">
+          <Text className="font-t3-medium text-xs text-foreground-secondary">
+            {view.abProposal.cadence === "weekly" ? gt`Weekly renewal` : gt`Monthly retro`}
+          </Text>
+          <Text className="font-t3-medium text-sm text-foreground">
+            <T>Option A</T>
+          </Text>
+          <Text className="text-sm text-foreground">{view.abProposal.optionA}</Text>
+          <Text className="font-t3-medium text-sm text-foreground">
+            <T>Option B</T>
+          </Text>
+          <Text className="text-sm text-foreground">{view.abProposal.optionB}</Text>
+          <Text className="font-t3-medium text-xs text-foreground-secondary">
+            <T>Evidence</T>
+          </Text>
+          <Text className="text-sm text-foreground">{view.abProposal.evidenceSummary}</Text>
+        </View>
+      )}
       <View className="gap-2 pt-1">
         {view.choices.map((choice, index) => (
           <View key={choice.value} className="gap-1">
@@ -179,6 +199,23 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   const gt = useGT();
   const m = useMessages();
   const sessionId = useEnvironmentSessionId(environmentId);
+  const renewal =
+    run.workflow === "pts-weekly-renewal" ||
+    run.workflow === "pts-monthly-retro" ||
+    node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId);
+  const watchers = useEnvironmentQuery(
+    renewal ? pts.ptsWatchersStatus({ environmentId, input: {} }) : null,
+  );
+  const snapshot = watchers.data?.renewalWorkflows.recentSnapshots.find(
+    (entry) =>
+      entry.runId === run.runId ||
+      node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId === entry.id),
+  );
+  const canUndo = useAtomValue(pts.ptsUndoRenewalSnapshot.permissionAtom(environmentId));
+  const undo = useAtomCommand(pts.ptsUndoRenewalSnapshot, {
+    label: "undo renewal",
+    reportFailure: false,
+  });
   const subjectOpener = useWorkflowSubjectOpener(environmentId);
   const detail = useEnvironmentQuery(
     serverEnvironment.workflowRun({ environmentId, input: { runId: run.runId } }),
@@ -345,6 +382,24 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
+      {snapshot === undefined ? null : snapshot.revertedAt !== null ? (
+        <Text className="text-sm text-foreground-muted">
+          <T>Reverted</T>
+        </Text>
+      ) : (
+        <Button
+          label={gt`Undo applied change`}
+          disabled={!canUndo || busy}
+          onPress={() =>
+            void act(async () =>
+              reportFailure(
+                gt`Could not undo the change`,
+                await undo({ environmentId, input: { snapshotId: snapshot.id } }),
+              ),
+            )
+          }
+        />
+      )}
       {feed === null ? (
         <>
           <Text className="px-1 text-sm text-foreground-muted">
