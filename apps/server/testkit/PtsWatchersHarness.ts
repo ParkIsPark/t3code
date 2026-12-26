@@ -29,7 +29,11 @@ export const layer = Watchers.layer.pipe(
       Monitor.layer,
       Renewal.layer,
       Guard.layer.pipe(
-        Layer.provide(Layer.succeed(Guard.TaskQuery, { query: () => Effect.fail("unavailable") })),
+        Layer.provide(
+          Layer.succeed(Guard.TaskQuery, {
+            query: () => Effect.fail("unavailable"),
+          }),
+        ),
       ),
     ),
   ),

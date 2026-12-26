@@ -57,7 +57,7 @@ Open **Project settings** in the thread header. It has six tabs:
 | **Usage**         | The project's share of this machine's tokens over the last 7 days, and its busiest threads            |
 | **Advanced**      | **Pause** and **Restart** coordinator                                                                 |
 
-**Pause** puts a project on hold. New threads and delegated tasks are refused, and scheduled tasks, watchers, pull request watches, automatic resumes, and messages from other projects wait until you select **Resume**.
+**Pause** puts a project on hold. New threads, forks, delegated tasks, scheduled tasks, watchers, and cross-project conversations are blocked. Messages from other projects are rejected while paused. Running threads and board mentions in ongoing swarms continue.
 
 ## Messages between projects
 
@@ -91,7 +91,7 @@ The thread header shows the number of active locks, or **Bus offline**.
 
 Open **Watchers and scheduled tasks** (**Settings → Scheduled tasks**, `/settings/scheduled-tasks`).
 
-- **ci-fail-watcher**: choose a project and set it up. Every 60 seconds it checks the latest GitHub Actions run with the `gh` CLI, which must be signed in on the server. It uses no tokens until a run fails, then opens one thread. The same failed run does not open another while that thread exists. **Test trigger** sends a made-up failure, which opens a real thread. **Test empty signal (0 tok)** checks the quiet case.
+- **ci-fail-watcher**: choose a project and set it up. Its binding remains in place if you rename the task. Every 60 seconds it checks the last 5 GitHub Actions runs with the `gh` CLI, which must be signed in on the server. It uses no tokens until a run fails, then opens one thread. Scheduled polls do not open another thread for the same failed run even after its thread is archived or deleted. **Test trigger** sends a made-up failure, which opens a real thread. **Test empty signal (0 tok)** checks the quiet case.
 - **stall-monitor**: every 30 seconds, the server retires agents that have gone silent longer than your swarm setting. Waiting agents and paused projects are skipped. This uses no tokens.
 - **bus-guard**: shows the status of the Windows scheduled task that keeps `agent-bus` running. T3 Code only reads it.
 
@@ -102,7 +102,7 @@ Select **Install renewal workflows** and turn on [Workflows](./workflows.md) to 
 - **Weekly** (Mondays at 09:00): how many swarm agents work at once.
 - **Monthly** (the first day of the month at 09:00): one instruction to add to a project.
 
-Answer them in the **Review inbox** (`/workflows`), whose sidebar badge counts what is waiting on you. Choose **Apply A**, **Apply B**, or **Defer**. **Undo** takes back an applied change unless the setting has changed since.
+Answer them in the **Review inbox** (`/workflows`), whose sidebar badge counts what is waiting on you. Choose **Apply A**, **Apply B**, or **Defer**. **Undo** looks up the snapshot for that run and takes back an applied change unless the setting has changed since. Undo requires settings write permission.
 
 ## On mobile
 

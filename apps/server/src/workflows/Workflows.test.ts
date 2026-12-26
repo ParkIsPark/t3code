@@ -1388,6 +1388,59 @@ it.effect("a signal sent before its wait opens is delivered when it does", () =>
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect(
+  "only an authorized answer can complete a renewal question, even with a buffered signal",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      const renewal = workflow(
+        "pts-weekly-renewal",
+        {
+          version: 1,
+          payload: Schema.Struct({}),
+          asks: { "pts-renewal-ab": "Review" },
+        },
+        Effect.fn(function* () {
+          yield* wait("ready", { returns: Schema.Null });
+          yield* ask("review", {
+            title: "Apply changes?",
+            kind: "pts-renewal-ab",
+            choices: ["Apply A", "Defer"],
+          });
+        }),
+      );
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "pts-weekly-renewal",
+            {},
+            { idempotencyKey: "renewal" },
+          );
+          yield* workflows.waitFor(runId, (run) => run.detail === "ready");
+          const address = { runId, wait: "review" };
+          const value = { choice: "Apply A" };
+          assert.equal(yield* workflows.signal(address, value, { id: "early" }), "buffered");
+          yield* workflows.signal({ runId, wait: "ready" }, null, { id: "start" });
+          yield* workflows.waitFor(runId, (run) => run.detail === "review" || run.endedAt !== null);
+          const refused = yield* Effect.flip(workflows.signal(address, value, { id: "direct" }));
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.deepInclude((yield* workflows.questions)[0]!, {
+            runId,
+            name: "review",
+            kind: "pts-renewal-ab",
+          });
+          yield* workflows.answer(runId, "review", value, {
+            label: "admin",
+            canWriteSettings: true,
+          });
+          yield* workflows.waitFor(runId, status("completed"));
+        }),
+        [renewal],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect.each(["stays live", "expires", "is delivered concurrently"] as const)(
   "a signal buffered as its wait opens %s",
   (how) =>

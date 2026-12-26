@@ -1,13 +1,11 @@
-import { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
+import { createPtsEnvironmentAtoms } from "@t3tools/client-runtime/state/pts";
 import {
   awaitAtomResult,
   createAtomCommandScheduler,
-  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
-  runEnvironmentRpcCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import { type EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -15,34 +13,19 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { connectionAtomRuntime } from "../connection/runtime";
 
 const scheduler = createAtomCommandScheduler();
+const pts = createPtsEnvironmentAtoms(connectionAtomRuntime);
 
-const ptsBoardPostsAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:board-posts",
-  tag: WS_METHODS.ptsListPosts,
-  refreshIntervalMs: 5_000,
-});
-
-const ptsProjectSwarmsAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:project-swarms",
-  tag: WS_METHODS.ptsListProjectSwarms,
-  refreshIntervalMs: 10_000,
-});
-
-const ptsProjectItemsAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:project-items",
-  tag: WS_METHODS.ptsListItems,
-  refreshIntervalMs: 10_000,
-});
-
-const ptsProjectMetaAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:project-meta",
-  tag: WS_METHODS.ptsGetProjectMeta,
-});
-
-const ptsSettingsAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:settings",
-  tag: WS_METHODS.ptsGetSettings,
-});
+export const {
+  ptsPromote,
+  ptsUnpromote,
+  ptsUnpromoteItem,
+  ptsRestore,
+  ptsRecordDecision,
+  ptsTestWatcherTrigger,
+  ptsEnsureCiFailWatcher,
+  ptsInstallRenewalWorkflows,
+  ptsUndoRenewalSnapshot,
+} = pts;
 
 const ptsCrossProjectMessagesAtomFamily = createEnvironmentRpcQueryAtomFamily(
   connectionAtomRuntime,
@@ -76,30 +59,17 @@ const ptsThreadScaleAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionA
   tag: WS_METHODS.ptsGetThreadScale,
 });
 
-const ptsWatchersStatusAtomFamily = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
-  label: "environment-data:pts:watchers-status",
-  // Each read asks the machine's task scheduler, so it follows the server's own 30 second check.
-  refreshIntervalMs: 30_000,
-  // Reading this is a guarded method, which only a request that checks its scope may send.
-  execute: (input: Record<string, never>) =>
-    EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-      Effect.flatMap(({ target }) =>
-        runEnvironmentRpcCommand(target.environmentId, WS_METHODS.ptsGetWatchersStatus, input),
-      ),
-    ),
-});
-
 // Queries are cached by their exact input, so readers and refreshes both build it here.
 export const ptsBoardPostsAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
-  ptsBoardPostsAtomFamily({ environmentId, input: { threadId } });
+  pts.ptsBoardPosts({ environmentId, input: { threadId } });
 export const ptsProjectSwarmsAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
-  ptsProjectSwarmsAtomFamily({ environmentId, input: { projectId } });
+  pts.ptsProjectSwarms({ environmentId, input: { projectId } });
 export const ptsProjectItemsAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
-  ptsProjectItemsAtomFamily({ environmentId, input: { projectId } });
+  pts.ptsProjectItems({ environmentId, input: { projectId } });
 export const ptsProjectMetaAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
-  ptsProjectMetaAtomFamily({ environmentId, input: { projectId } });
+  pts.ptsProjectMeta({ environmentId, input: { projectId } });
 export const ptsSettingsAtom = (environmentId: EnvironmentId) =>
-  ptsSettingsAtomFamily({ environmentId, input: {} });
+  pts.ptsSettings({ environmentId, input: {} });
 /** Messages the project received, or the ones that reached one of its threads. */
 export const ptsCrossProjectMessagesAtom = (
   environmentId: EnvironmentId,
@@ -123,37 +93,10 @@ export const ptsThreadScaleAtom = (environmentId: EnvironmentId, threadId: Threa
   ptsThreadScaleAtomFamily({ environmentId, input: { threadId } });
 /** What watches this machine without spending tokens, and the renewal workflows' changes. */
 export const ptsWatchersStatusAtom = (environmentId: EnvironmentId) =>
-  ptsWatchersStatusAtomFamily({ environmentId, input: {} });
-
-const refreshItems = (
-  { environmentId }: { readonly environmentId: EnvironmentId },
-  registry: AtomRegistry.AtomRegistry,
-  item: { readonly projectId: ProjectId },
-) => Effect.sync(() => registry.refresh(ptsProjectItemsAtom(environmentId, item.projectId)));
-
-export const ptsPromote = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:promote",
-  tag: WS_METHODS.ptsPromote,
-  onSuccess: refreshItems,
-});
-
-export const ptsUnpromote = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:unpromote",
-  tag: WS_METHODS.ptsUnpromote,
-  onSuccess: refreshItems,
-});
-
-export const ptsRestore = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:restore",
-  tag: WS_METHODS.ptsRestore,
-  onSuccess: refreshItems,
-});
-
-export const ptsRecordDecision = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:record-decision",
-  tag: WS_METHODS.ptsRecordDecision,
-  onSuccess: refreshItems,
-});
+  pts.ptsWatchersStatus({ environmentId, input: {} });
+/** What a renewal run applied, or null when it applied nothing. */
+export const ptsRenewalSnapshotByRunAtom = (environmentId: EnvironmentId, runId: string) =>
+  pts.ptsRenewalSnapshotByRun({ environmentId, input: { runId } });
 
 /** Its input names the worker, not the board, so the board that asked refreshes its own posts. */
 export const ptsClearWait = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -284,47 +227,4 @@ export const ptsRestartCoordinator = createEnvironmentRpcCommand(connectionAtomR
     awaitAtomResult(registry, ptsProjectMetaAtom(environmentId, input.projectId), {
       refresh: true,
     }).pipe(Effect.ignore),
-});
-
-const refreshWatchers = (
-  { environmentId }: { readonly environmentId: EnvironmentId },
-  registry: AtomRegistry.AtomRegistry,
-) => Effect.sync(() => registry.refresh(ptsWatchersStatusAtom(environmentId)));
-
-export const ptsTestWatcherTrigger = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:test-watcher-trigger",
-  tag: WS_METHODS.ptsTestWatcherTrigger,
-  onSuccess: refreshWatchers,
-});
-
-export const ptsEnsureCiFailWatcher = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:ensure-ci-fail-watcher",
-  tag: WS_METHODS.ptsEnsureCiFailWatcher,
-  onSuccess: refreshWatchers,
-});
-
-export const ptsInstallRenewalWorkflows = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:install-renewal-workflows",
-  tag: WS_METHODS.ptsInstallRenewalWorkflows,
-  onSuccess: refreshWatchers,
-});
-
-export const ptsUndoRenewalSnapshot = createEnvironmentRpcCommand(connectionAtomRuntime, {
-  label: "environment-data:pts:undo-renewal-snapshot",
-  tag: WS_METHODS.ptsUndoRenewalSnapshot,
-  onSuccess: ({ environmentId }, registry, snapshot) =>
-    Effect.sync(() => {
-      registry.refresh(ptsWatchersStatusAtom(environmentId));
-      // Undoing puts back what the settings or the project showed before.
-      if (snapshot.targetKind === "pts-settings") {
-        registry.refresh(ptsSettingsAtom(environmentId));
-        return;
-      }
-      const projectId = ProjectId.make(snapshot.targetId);
-      if (snapshot.targetKind === "project-instructions") {
-        registry.refresh(ptsProjectMetaAtom(environmentId, projectId));
-      } else {
-        registry.refresh(ptsProjectItemsAtom(environmentId, projectId));
-      }
-    }),
 });

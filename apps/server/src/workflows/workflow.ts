@@ -551,6 +551,11 @@ const sameAddress = (left: WorkflowStore.SignalAddress, right: WorkflowStore.Sig
     ? "runId" in right && left.runId === right.runId && left.wait === right.wait
     : "channel" in right && left.workflow === right.workflow && left.channel === right.channel;
 
+export const isRenewalQuestion = (
+  request: unknown,
+): request is { readonly kind: "pts-renewal-ab"; readonly data?: unknown } =>
+  Predicate.isObject(request) && request.kind === "pts-renewal-ab";
+
 const waitClaimed = Effect.fnUntraced(function* <A, I>(
   run: RunContext["Service"],
   kind: "wait" | "ask" | "queue",
@@ -576,6 +581,8 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     wake: ReturnType<typeof wakeOf>,
     token: DurableDeferred.Token,
   ) {
+    // Buffered signals carry no settings authorization, including those sent before the ask.
+    if (isRenewalQuestion(options.request)) return;
     const passed = new Set<string>();
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
@@ -596,7 +603,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         continue;
       }
       const woke = { expired: false, value };
-      const outcome = yield* run.store.mailDeliver(early.signalId, run.runId, name, woke);
+      const outcome = yield* run.store.mailDeliver(early.signalId, run.runId, name, woke, token);
       // Another wait on the same key took that one; there may be a next.
       if (outcome === "gone") continue;
       // Another signal claimed this wait first: its wake, or the sweep, carries what it claimed.
@@ -617,7 +624,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
           ? null
           : DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, timeout));
       yield* run.store.stepStarted(run.runId, name, kind);
-      yield* run.store.waitOpened({
+      const opened = yield* run.store.waitOpened({
         runId: run.runId,
         name,
         workflow: run.workflow,
@@ -628,6 +635,13 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         watchJson: options.watch === undefined ? null : WorkflowStore.jsonText(options.watch),
         deadline,
       });
+      if (opened === "full") {
+        yield* DurableDeferred.succeed(first, {
+          token: firstToken,
+          value: { expired: true, value: null },
+        });
+        return;
+      }
       if (options.pool !== undefined) {
         yield* run.store.stepDetail(run.runId, name, options.pool.name);
         yield* run.placeAsked(name, options.pool.name, options.pool.size);

@@ -1,3 +1,4 @@
+import { checkPtsDatabaseFile } from "./PtsMigrations.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
@@ -19,7 +20,7 @@ import * as NodeURL from "node:url";
 import type * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { checkMigrations, checkDatabaseFile, isDatabaseBusy } from "./Migrations.ts";
+import { checkMigrations, isDatabaseBusy } from "./Migrations.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -244,7 +245,7 @@ const lockError =
 const checkBeforeMaintenance = Effect.fn("DatabaseMaintenance.checkBeforeMaintenance")(function* (
   path: string,
 ) {
-  yield* checkDatabaseFile(path).pipe(Effect.mapError(lockError(path)));
+  yield* checkPtsDatabaseFile(path).pipe(Effect.mapError(lockError(path)));
 });
 
 // Node can report ctime as birthtime, so a checkpoint can change it on the same inode.

@@ -7,6 +7,7 @@ import type {
   PtsProjectSwarmSummary,
   PtsSwarmSettings,
 } from "@t3tools/contracts/pts";
+import type { WorkflowQuestionView } from "@t3tools/client-runtime/workflows";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { msg, type Msg } from "gt-react";
 
@@ -17,6 +18,12 @@ export const SCALE_LABELS: Record<PtsSwarmSettings["defaultScale"], string | Msg
   single: msg({ context: "swarm work scale: one agent" })`Single`,
   swarm: msg({ context: "swarm work scale: a lead with workers" })`Swarm`,
 };
+
+/** A weekly renewal changes the swarm settings, so the server takes only "Defer" without that right. */
+export const renewalChoiceWritesSettings = (
+  { abProposal }: Pick<WorkflowQuestionView, "abProposal">,
+  choice: string,
+) => abProposal?.cadence === "weekly" && choice !== "Defer";
 
 /** The translation models the machine runs itself; any other model is typed in. */
 export const LOCAL_TRANSLATION_MODELS = ["gemma-26b", "qwen-9b"];

@@ -15,7 +15,6 @@ import { Button } from "../../ui/Button.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { reportFailure } from "../workflows/WorkflowStepCard.tsx";
-
 const noPosts = Atom.make(
   AsyncResult.initial<readonly import("@t3tools/contracts/pts").PtsBoardPost[]>(),
 );
@@ -37,6 +36,11 @@ export function ProjectSwarmBoardScreen() {
   const items = AsyncResult.getOrElse(itemsResult, () => []);
   const swarms = AsyncResult.getOrElse(swarmsResult, () => []);
   const posts = AsyncResult.getOrElse(postsResult, () => []);
+  const settings = AsyncResult.getOrElse(
+    useAtomValue(pts.ptsSettings({ environmentId, input: {} })),
+    () => null,
+  );
+  const canUnpromoteItem = useAtomValue(pts.ptsUnpromoteItem.permissionAtom(environmentId));
   const canPromote = useAtomValue(pts.ptsPromote.permissionAtom(environmentId));
   const canUnpromote = useAtomValue(pts.ptsUnpromote.permissionAtom(environmentId));
   const canRestore = useAtomValue(pts.ptsRestore.permissionAtom(environmentId));
@@ -73,6 +77,16 @@ export function ProjectSwarmBoardScreen() {
       {itemsResult._tag === "Failure" ? (
         <Text color={theme.danger}>{m(msg("Could not load board items"))}</Text>
       ) : null}
+      {itemsResult._tag === "Initial" ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("Loading…"))}
+        </Text>
+      ) : itemsResult._tag === "Success" &&
+        items.filter((item) => filter === "all" || item.kind === filter).length === 0 ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("No saved items yet"))}
+        </Text>
+      ) : null}
       {items
         .filter((item) => filter === "all" || item.kind === filter)
         .map((item) => (
@@ -108,21 +122,18 @@ export function ProjectSwarmBoardScreen() {
                   )
                 }
               />
-            ) : item.sourceThreadId === null || item.sourceSeq === null ? null : (
+            ) : (
               <Button
                 label={m(msg("Unpromote"))}
-                disabled={!canUnpromote || busy}
+                disabled={!canUnpromoteItem || busy}
                 onPress={() =>
                   void act(async () =>
                     reportFailure(
                       m(msg("Could not unpromote the item")),
                       await runAtomCommand(
                         appAtomRegistry,
-                        pts.ptsUnpromote,
-                        {
-                          environmentId,
-                          input: { threadId: item.sourceThreadId!, seq: item.sourceSeq! },
-                        },
+                        pts.ptsUnpromoteItem,
+                        { environmentId, input: { projectId, id: item.id } },
                         { reportFailure: false },
                       ),
                     ),
@@ -138,6 +149,15 @@ export function ProjectSwarmBoardScreen() {
       {swarmsResult._tag === "Failure" ? (
         <Text color={theme.danger}>{m(msg("Could not load swarms"))}</Text>
       ) : null}
+      {swarmsResult._tag === "Initial" ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("Loading…"))}
+        </Text>
+      ) : swarmsResult._tag === "Success" && swarms.length === 0 ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("No swarms yet"))}
+        </Text>
+      ) : null}
       {swarms.map((swarm) => (
         <Button
           key={swarm.threadId}
@@ -148,6 +168,19 @@ export function ProjectSwarmBoardScreen() {
       ))}
       {postsResult._tag === "Failure" ? (
         <Text color={theme.danger}>{m(msg("Could not load board posts"))}</Text>
+      ) : null}
+      {threadId === null ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("Select a swarm to view posts"))}
+        </Text>
+      ) : postsResult._tag === "Initial" ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("Loading…"))}
+        </Text>
+      ) : postsResult._tag === "Success" && posts.length === 0 ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("No posts yet"))}
+        </Text>
       ) : null}
       {posts.map((post) => {
         const saved = items.find(
@@ -165,7 +198,7 @@ export function ProjectSwarmBoardScreen() {
             style={{ borderColor: theme.border, cornerRadius: 12 }}
           >
             <Text fontSize={12} color={theme.muted}>
-              {`#${post.seq} / ${post.kind}`}
+              {`#${post.seq} / ${post.kind === "decision" ? m(msg("Decision")) : post.kind === "finding" ? m(msg("Finding")) : post.kind === "artifact" ? m(msg("Artifact")) : post.kind}`}
             </Text>
             <Text fontSize={14} color={theme.foreground}>
               {post.body}
@@ -173,7 +206,15 @@ export function ProjectSwarmBoardScreen() {
             {!eligible ? null : (
               <Button
                 label={saved ? m(msg("Unpromote")) : m(msg("Promote"))}
-                disabled={busy || (saved ? !canUnpromote : !canPromote)}
+                disabled={
+                  busy ||
+                  (saved
+                    ? !canUnpromote
+                    : !canPromote ||
+                      !(settings?.promotable ?? ["decision", "finding", "artifact"]).includes(
+                        post.kind as "decision" | "finding" | "artifact",
+                      ))
+                }
                 onPress={() =>
                   void act(async () =>
                     reportFailure(

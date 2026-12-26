@@ -8,8 +8,6 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export const watcherId = "ci-fail-watcher";
-export const isCiWatcher = (task: { title: string }) =>
-  task.title.toLowerCase().includes(watcherId);
 export const fingerprintOf = (text: string) => text.normalize("NFC").trim().replace(/\s+/g, " ");
 export class PtsWatcherSignals extends Context.Service<
   PtsWatcherSignals,
@@ -18,6 +16,7 @@ export class PtsWatcherSignals extends Context.Service<
     readonly repeat: (
       projectId: ProjectId,
       fingerprint: string,
+      trigger: "manual" | "scheduled",
     ) => Effect.Effect<{ threadId: ThreadId; triggerCount: number } | undefined, PtsError>;
     readonly record: (
       projectId: ProjectId,
@@ -37,6 +36,7 @@ const make = Effect.gen(function* () {
   const repeat = Effect.fn("PtsWatcherSignals.repeat")(function* (
     projectId: ProjectId,
     fingerprint: string,
+    trigger: "manual" | "scheduled",
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const [live] = yield* sql<{
@@ -45,8 +45,8 @@ const make = Effect.gen(function* () {
     }>`UPDATE pts_watcher_signals
     SET trigger_count=trigger_count+1,last_seen_at=${now}
     WHERE watcher_id=${watcherId} AND project_id=${projectId} AND fingerprint=${fingerprint}
-    AND EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id=pts_watcher_signals.thread_id
-      AND t.project_id=${projectId} AND t.deleted_at IS NULL AND t.archived_at IS NULL)
+    AND (${trigger} = 'scheduled' OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id=pts_watcher_signals.thread_id
+      AND t.project_id=${projectId} AND t.deleted_at IS NULL AND t.archived_at IS NULL))
     RETURNING thread_id AS threadId,trigger_count AS triggerCount`;
     return live;
   }, Effect.mapError(error));

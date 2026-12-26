@@ -669,6 +669,8 @@ export const WS_METHODS = {
   ptsPatchProjectMeta: "pts.patchProjectMeta",
   ptsClearWait: "pts.clearWait",
   ptsPromote: "pts.promote",
+  ptsUnpromoteItem: "pts.unpromoteItem",
+  ptsGetRenewalSnapshotByRun: "pts.getRenewalSnapshotByRun",
   ptsUnpromote: "pts.unpromote",
   ptsRestore: "pts.restore",
   ptsRecordDecision: "pts.recordDecision",
@@ -941,6 +943,16 @@ const WsPtsPromoteRpc = Rpc.make(WS_METHODS.ptsPromote, {
   success: Pts.PtsProjectItem,
   error: Pts.PtsError,
 });
+const WsPtsUnpromoteItemRpc = Rpc.make(WS_METHODS.ptsUnpromoteItem, {
+  payload: Pts.PtsItemKey,
+  success: Pts.PtsProjectItem,
+  error: Pts.PtsError,
+});
+const WsPtsGetRenewalSnapshotByRunRpc = Rpc.make(WS_METHODS.ptsGetRenewalSnapshotByRun, {
+  payload: Schema.Struct({ runId: Schema.NonEmptyString }),
+  success: Schema.NullOr(Pts.PtsRenewalSnapshot),
+  error: Pts.PtsError,
+});
 const WsPtsUnpromoteRpc = Rpc.make(WS_METHODS.ptsUnpromote, {
   payload: Pts.PtsBoardSource,
   success: Pts.PtsProjectItem,
@@ -992,7 +1004,7 @@ const WsPtsEnsureCiFailWatcherRpc = Rpc.make(WS_METHODS.ptsEnsureCiFailWatcher, 
   error: Pts.PtsError,
 });
 const WsPtsInstallRenewalWorkflowsRpc = Rpc.make(WS_METHODS.ptsInstallRenewalWorkflows, {
-  payload: Schema.Struct({ overwrite: Schema.optionalKey(Schema.Boolean) }),
+  payload: Schema.Struct({}),
   success: Pts.PtsRenewalWorkflowsStatus,
   error: Pts.PtsError,
 });
@@ -3017,6 +3029,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsPtsPatchProjectMetaRpc,
   WsPtsClearWaitRpc,
   WsPtsPromoteRpc,
+  WsPtsUnpromoteItemRpc,
+  WsPtsGetRenewalSnapshotByRunRpc,
   WsPtsUnpromoteRpc,
   WsPtsRestoreRpc,
   WsPtsRecordDecisionRpc,

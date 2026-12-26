@@ -1,3 +1,4 @@
+import { checkPtsDatabaseFile } from "./PtsMigrations.ts";
 import * as NodeWorkerThreads from "node:worker_threads";
 
 import * as Effect from "effect/Effect";
@@ -6,7 +7,6 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
-import { checkDatabaseFile } from "./Migrations.ts";
 import { rawAsset } from "../rawAsset.ts";
 
 export class V2DatabaseImportError extends Schema.TaggedError<V2DatabaseImportError>()(
@@ -86,7 +86,7 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
       return Effect.promise(() => worker.terminate());
     });
     // Check the exact snapshot before it can become the permanent V2 database.
-    yield* checkDatabaseFile(snapshotPath);
+    yield* checkPtsDatabaseFile(snapshotPath);
     yield* fs.link(snapshotPath, destinationPath).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "AlreadyExists",

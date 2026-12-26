@@ -11959,6 +11959,7 @@
   "c244ed4bedca6049": "Option A",
   "759c7236388458ba": "Option B",
   "ed501f59e227b094": "Evidence",
+  "b4b5ea9afa4b923c": "Applying this changes the swarm settings, which this connection may not do. You can still defer it.",
   "7634a8a9233db29f": "Reverted",
   "25461c9b39aa24b8": "Undo applied change",
   "83fb8500f9ab5080": "Undo",

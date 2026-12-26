@@ -1,3 +1,4 @@
+import type { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import {
   type WorkflowCounts,
   type WorkflowHook,
@@ -117,8 +118,12 @@ export class Workflows extends Context.Service<
       name: string,
       value: Schema.Json,
       /** Who answered, as the server knows them; kept with the answer. */
-      answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
-    ) => Effect.Effect<void, WorkflowInputError>;
+      answeredBy?: {
+        readonly label: string;
+        readonly sessionId?: string | undefined;
+        readonly canWriteSettings?: boolean;
+      },
+    ) => Effect.Effect<void, WorkflowInputError | EnvironmentAuthorizationError>;
     /** Run a paused run's failed step again. */
     readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
     readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;

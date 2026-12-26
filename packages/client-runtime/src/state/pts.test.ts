@@ -22,7 +22,13 @@ describe("PTS environment atoms", () => {
     expect(pts.ptsProjectSwarms({ environmentId, input: { projectId } })).toBeDefined();
     expect(pts.ptsBoardPosts({ environmentId, input: { threadId } })).toBeDefined();
     expect(pts.ptsWatchersStatus({ environmentId, input: {} })).toBeDefined();
+    expect(pts.ptsSettings({ environmentId, input: {} })).toBeDefined();
+    expect(pts.ptsRenewalSnapshotByRun({ environmentId, input: { runId: "old" } })).toBeDefined();
     for (const command of [
+      pts.ptsUnpromoteItem,
+      pts.ptsEnsureCiFailWatcher,
+      pts.ptsTestWatcherTrigger,
+      pts.ptsInstallRenewalWorkflows,
       pts.ptsPromote,
       pts.ptsUnpromote,
       pts.ptsRestore,

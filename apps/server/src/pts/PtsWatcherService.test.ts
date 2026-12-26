@@ -1,5 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -61,7 +63,10 @@ it.effect(
       assert.equal(replacement.triggerCount, 1);
       const task = yield* watchers.ensureCiFailWatcher(input.projectId);
       assert.deepEqual(task.schedule, { type: "interval", everyMs: 60000 });
-      assert.isString(task.gateScript);
+      assert.include(task.gateScript!, "--limit 5");
+      assert.include(task.gateScript!, "// error(");
+      yield* sql`UPDATE scheduled_tasks SET title='renamed' WHERE task_id=${task.id}`;
+      yield* sql`UPDATE pts_watcher_bindings SET project_id='old-project' WHERE task_id=${task.id}`;
       assert.equal((yield* watchers.ensureCiFailWatcher(input.projectId)).id, task.id);
       const renewal = yield* Renewal.PtsRenewalWorkflows;
       const source = { threadId: replacement.threadId!, seq: 1 };
@@ -84,6 +89,7 @@ it.effect(
       );
       const status = yield* watchers.getStatus();
       assert.lengthOf(status.ciFailWatchers, 1);
+      assert.deepInclude(status.ciFailWatchers[0]!, { id: task.id, projectId: input.projectId });
       assert.equal(status.recentSignals[0]?.threadId, replacement.threadId);
     }).pipe(Effect.provide(Harness.layer)),
 );
@@ -113,6 +119,35 @@ it.effect("does no work without a signal or when paused", () =>
   }).pipe(Effect.provide(Harness.layer)),
 );
 
+it.effect.each([false, true])("respects the workflow source override (single file %s)", (single) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "pts-override-" });
+    const source = single ? path.join(dir, "only.ts") : dir;
+    yield* Effect.gen(function* () {
+      const service = yield* Renewal.PtsRenewalWorkflows;
+      const { workflowsDir } = yield* Config.ServerConfig;
+      if (single) {
+        assert.isString((yield* service.getStatus()).installBlockedReason);
+        yield* Effect.flip(service.installRenewalWorkflows());
+      } else {
+        assert.isTrue((yield* service.installRenewalWorkflows()).weeklyInstalled);
+      }
+      assert.equal(yield* fs.exists(path.join(dir, "pts-weekly-renewal.ts")), !single);
+      assert.isFalse(yield* fs.exists(path.join(workflowsDir, "pts-weekly-renewal.ts")));
+    }).pipe(
+      Effect.provide(
+        Harness.layer.pipe(
+          Layer.provide(
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_WORKFLOWS: source })),
+          ),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live(
   "loads both templates, applies an approved weekly proposal and undoes settings and instructions",
   () =>
@@ -133,8 +168,6 @@ it.live(
       yield* fs.writeFileString(monthly, "// custom");
       yield* service.installRenewalWorkflows();
       assert.equal(yield* fs.readFileString(monthly), "// custom");
-      yield* service.installRenewalWorkflows({ overwrite: true });
-      assert.lengthOf(yield* WorkflowRuntime.loadDefinitions(monthly, 1), 1);
       const offline = () =>
         Effect.fail(new WorkflowAgentError({ reason: "Agents unavailable offline." }));
       const engine = WorkflowEngine.layer(definitions).pipe(
@@ -159,7 +192,25 @@ it.live(
           (r) => r.detail === "weekly-renewal-ab" || r.status === "paused" || r.endedAt !== null,
         );
         assert.equal(run.status, "waiting", run.detail ?? "");
-        yield* workflows.answer(runId, "weekly-renewal-ab", { choice: "Apply A" });
+        const denied = yield* Effect.flip(
+          workflows.answer(
+            runId,
+            "weekly-renewal-ab",
+            { choice: "Apply A" },
+            { label: "operator", canWriteSettings: false },
+          ),
+        );
+        assert.deepInclude(denied, {
+          _tag: "EnvironmentAuthorizationError",
+          requiredPermission: "settings:write",
+        });
+        assert.equal((yield* settings.get()).maxWorking, 4);
+        yield* workflows.answer(
+          runId,
+          "weekly-renewal-ab",
+          { choice: "Apply A" },
+          { label: "admin", canWriteSettings: true },
+        );
         const done = yield* workflows.waitFor(
           runId,
           (r) => r.status === "paused" || r.endedAt !== null,
@@ -169,6 +220,11 @@ it.live(
       }).pipe(Effect.provide(engine), Effect.scoped);
       assert.equal((yield* settings.get()).maxWorking, 2);
       const snapshot = (yield* service.getStatus()).recentSnapshots[0]!;
+      assert.deepEqual(yield* service.getRenewalSnapshotByRun(snapshot.runId), snapshot);
+      yield* settings.patch({ maxWorking: 3 });
+      yield* Effect.flip(service.undoRenewalSnapshot(snapshot.id));
+      assert.equal((yield* settings.get()).maxWorking, 3);
+      yield* settings.patch({ maxWorking: 2 });
       const reverted = yield* service.undoRenewalSnapshot(snapshot.id);
       assert.isNotNull(reverted.revertedAt);
       assert.deepEqual(yield* service.undoRenewalSnapshot(snapshot.id), reverted);

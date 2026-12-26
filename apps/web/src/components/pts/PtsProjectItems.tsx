@@ -29,7 +29,7 @@ export function PtsProjectItems(props: {
   const [recording, setRecording] = useState(false);
   const items = useEnvironmentQueryData(ptsProjectItemsAtom(environmentId, projectId));
   const canRecord = useAtomValue(ptsRecordDecision.permissionAtom(environmentId));
-  const { canPromote, unpromote } = usePtsPromotion(environmentId);
+  const { canUnpromoteItem, unpromoteItem } = usePtsPromotion(environmentId);
   const shown = (items ?? [])
     .filter((item) => item.removedAt === null && (filter === "all" || item.kind === filter))
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -86,7 +86,7 @@ export function PtsProjectItems(props: {
               key={item.id}
               item={item}
               onOpenSource={props.onOpenSource}
-              onUnpromote={canPromote ? (threadId, seq) => void unpromote(threadId, seq) : null}
+              onUnpromote={canUnpromoteItem ? () => void unpromoteItem(item) : null}
             />
           ))}
         </ul>

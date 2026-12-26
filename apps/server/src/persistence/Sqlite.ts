@@ -13,11 +13,15 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   BUILD_MIGRATION_HEAD,
   checkMigrations,
-  checkDatabaseFile,
   isDatabaseBusy,
   runMigrations,
 } from "./Migrations.ts";
-import { checkPtsMigrations, PTS_BUILD_MIGRATION_HEAD, runPtsMigrations } from "./PtsMigrations.ts";
+import {
+  checkPtsDatabaseFile,
+  checkPtsMigrations,
+  PTS_BUILD_MIGRATION_HEAD,
+  runPtsMigrations,
+} from "./PtsMigrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
@@ -183,10 +187,10 @@ const makeLayerFromPath = <E, R>(
       const error = missingDatabaseError(dbPath);
       if (error) return yield* error;
     } else if (yield* fs.exists(`${resolved}-wal`)) {
-      yield* checkDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
+      yield* checkPtsDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
         // On contention the worker waits up to five seconds without blocking the event loop.
         Effect.catchIf(isDatabaseBusy, () =>
-          checkDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
+          checkPtsDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
         ),
         Effect.mapError(openError),
       );

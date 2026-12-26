@@ -577,7 +577,7 @@ function Decisions(
   const [recording, setRecording] = useState(false);
   const items = useEnvironmentQueryData(ptsProjectItemsAtom(environmentId, projectId));
   const canRecord = useAtomValue(ptsRecordDecision.permissionAtom(environmentId));
-  const { canPromote, unpromote } = usePtsPromotion(environmentId);
+  const { canUnpromoteItem, unpromoteItem } = usePtsPromotion(environmentId);
   const decisions = (items ?? [])
     .filter((item) => item.kind === "decision" && item.removedAt === null)
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -614,7 +614,7 @@ function Decisions(
               key={item.id}
               item={item}
               onOpenSource={props.onOpenSource}
-              onUnpromote={canPromote ? (threadId, seq) => void unpromote(threadId, seq) : null}
+              onUnpromote={canUnpromoteItem ? () => void unpromoteItem(item) : null}
             />
           ))}
         </ul>

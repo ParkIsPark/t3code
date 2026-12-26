@@ -339,7 +339,7 @@ export class WorkflowStore extends Context.Service<
       /** What the engine looks at to end this wait by itself. */
       readonly watchJson: string | null;
       readonly deadline: string | null;
-    }) => Effect.Effect<void>;
+    }) => Effect.Effect<void | "full">;
     readonly waitClosed: (runId: string, name: string) => Effect.Effect<void>;
     /** The wait takes signals again, under a fresh wake: what woke it was not for it. */
     readonly waitReopened: (runId: string, name: string, token: string) => Effect.Effect<void>;
@@ -353,6 +353,7 @@ export class WorkflowStore extends Context.Service<
       name: string,
       woke: Schema.Json,
       signalId?: string,
+      expectedToken?: string,
     ) => Effect.Effect<boolean>;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
@@ -367,6 +368,7 @@ export class WorkflowStore extends Context.Service<
       runId: string,
       name: string,
       woke: Schema.Json,
+      expectedToken?: string,
     ) => Effect.Effect<"delivered" | "gone" | "claimed">;
     /** Runs that were not ended while the run that invoked them was cancelled. */
     readonly orphans: Effect.Effect<ReadonlyArray<RunRow>>;
@@ -734,10 +736,18 @@ export const make = Effect.gen(function* () {
     return typeof title === "string" && title.trim() !== "" ? title : wait.name;
   };
   // Capture the question id with the claim. Cancellation can delete the wait after commit.
-  const claimWait = (runId: string, name: string, woke: Schema.Json, at: string) =>
+  // A signal validated against one wait must not claim a later question with the same name.
+  const claimWait = (
+    runId: string,
+    name: string,
+    woke: Schema.Json,
+    at: string,
+    expectedToken?: string,
+  ) =>
     sql<{ signalled_at: string; question_at: string | null }>`
       UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
       WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+        ${expectedToken === undefined ? sql`` : sql`AND token=${expectedToken}`}
       RETURNING signalled_at, CASE WHEN request_json IS NOT NULL THEN opened_at END AS question_at
     `;
   const questionClaimed = Effect.fn("WorkflowStore.questionClaimed")(function* (
@@ -1207,6 +1217,16 @@ export const make = Effect.gen(function* () {
     }),
     waitOpened: Effect.fn("WorkflowStore.waitOpened")(function* (wait) {
       const at = yield* now;
+      // Check at insertion: weekly and monthly runs can both measure the same free slot.
+      const renewal =
+        wait.requestJson !== null &&
+        (wait.workflow === "pts-weekly-renewal" || wait.workflow === "pts-monthly-retro");
+      const capacity = renewal
+        ? sql`AND (
+        (SELECT COUNT(*) FROM workflow_waits WHERE request_json IS NOT NULL AND signalled_at IS NULL)
+        + (SELECT COUNT(*) FROM workflow_runs WHERE status='paused') < 5
+      )`
+        : sql``;
       const opened = yield* sql`
         INSERT INTO workflow_waits (
           run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
@@ -1214,11 +1234,20 @@ export const make = Effect.gen(function* () {
         ) SELECT
           ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
           ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}
-        FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL
+        FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL ${capacity}
         ON CONFLICT (run_id, name) DO NOTHING
         RETURNING name
       `.pipe(Effect.orDie);
-      if (opened.length === 0) return;
+      if (opened.length === 0) {
+        if (
+          renewal &&
+          !(yield* sql`SELECT 1 FROM workflow_waits WHERE run_id=${wait.runId} AND name=${wait.name}`.pipe(
+            Effect.orDie,
+          )).length
+        )
+          return "full" as const;
+        return;
+      }
       yield* PubSub.publish(changes, wait.runId);
       if (wait.requestJson === null) return;
       yield* tell(wait.runId, `${wait.runId}:${wait.name}:${at}`, at, {
@@ -1243,9 +1272,9 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId) {
+      function* (runId, name, woke, signalId, expectedToken) {
         const at = yield* now;
-        const [taken] = yield* claimWait(runId, name, woke, at);
+        const [taken] = yield* claimWait(runId, name, woke, at, expectedToken);
         if (taken !== undefined && signalId !== undefined) {
           const receipt = yield* sql`
             INSERT INTO workflow_signals (signal_id, kept_until)
@@ -1292,51 +1321,53 @@ export const make = Effect.gen(function* () {
         SELECT ${waitColumns} FROM workflow_waits WHERE run_id = ${runId} AND woke_json IS NOT NULL
       `.pipe(Effect.orDie);
     }),
-    mailDeliver: Effect.fn("WorkflowStore.mailDeliver")(function* (signalId, runId, name, woke) {
-      const outcome = yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const at = yield* now;
-            // A kept copy of an id that already woke a wait straight is spent: it is dropped, so
-            // it wakes no second wait and is not offered again.
-            const seen = yield* sql`SELECT 1 FROM workflow_signals WHERE signal_id = ${signalId}`;
-            if (seen.length > 0) {
-              yield* sql`DELETE FROM workflow_mail WHERE signal_id = ${signalId}`;
-              return "gone" as const;
-            }
-            const [claimed] = yield* claimWait(runId, name, woke, at);
-            if (claimed === undefined) return "claimed" as const;
-            const taken = yield* sql<{ expires_at: string }>`
+    mailDeliver: Effect.fn("WorkflowStore.mailDeliver")(
+      function* (signalId, runId, name, woke, expectedToken) {
+        const outcome = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const at = yield* now;
+              // A kept copy of an id that already woke a wait straight is spent: it is dropped, so
+              // it wakes no second wait and is not offered again.
+              const seen = yield* sql`SELECT 1 FROM workflow_signals WHERE signal_id = ${signalId}`;
+              if (seen.length > 0) {
+                yield* sql`DELETE FROM workflow_mail WHERE signal_id = ${signalId}`;
+                return "gone" as const;
+              }
+              const [claimed] = yield* claimWait(runId, name, woke, at, expectedToken);
+              if (claimed === undefined) return "claimed" as const;
+              const taken = yield* sql<{ expires_at: string }>`
               DELETE FROM workflow_mail
               WHERE signal_id = ${signalId} AND expires_at > ${at} RETURNING expires_at
             `;
-            // Failing undoes the claim: the wait stays open for a signal that is still there.
-            const copy = taken[0];
-            if (copy === undefined) return yield* Effect.fail("gone" as const);
-            const keep = yield* idsKeptUntil;
-            const receipt = yield* sql`
+              // Failing undoes the claim: the wait stays open for a signal that is still there.
+              const copy = taken[0];
+              if (copy === undefined) return yield* Effect.fail("gone" as const);
+              const keep = yield* idsKeptUntil;
+              const receipt = yield* sql`
               INSERT INTO workflow_signals (signal_id, kept_until)
               VALUES (${signalId}, ${copy.expires_at > keep ? copy.expires_at : keep})
               ON CONFLICT (signal_id) DO NOTHING
               RETURNING signal_id
             `;
-            // Delivered straight in the meantime: undone, and the next look drops the copy above.
-            if (receipt.length === 0) return yield* Effect.fail("gone" as const);
-            return claimed;
-          }),
-        )
-        .pipe(
-          Effect.catchIf(
-            (error) => error === "gone",
-            () => Effect.succeed("gone" as const),
-          ),
-          Effect.orDie,
-        );
-      if (typeof outcome === "string") return outcome;
-      yield* questionClaimed(runId, name, woke, outcome.signalled_at, outcome.question_at);
-      yield* PubSub.publish(changes, runId);
-      return "delivered" as const;
-    }),
+              // Delivered straight in the meantime: undone, and the next look drops the copy above.
+              if (receipt.length === 0) return yield* Effect.fail("gone" as const);
+              return claimed;
+            }),
+          )
+          .pipe(
+            Effect.catchIf(
+              (error) => error === "gone",
+              () => Effect.succeed("gone" as const),
+            ),
+            Effect.orDie,
+          );
+        if (typeof outcome === "string") return outcome;
+        yield* questionClaimed(runId, name, woke, outcome.signalled_at, outcome.question_at);
+        yield* PubSub.publish(changes, runId);
+        return "delivered" as const;
+      },
+    ),
     prunable: Effect.fn("WorkflowStore.prunable")(function* (before, limit) {
       return yield* sql<{ run_id: string; engine_tag: string }>`
         SELECT run_id, engine_tag FROM workflow_runs r

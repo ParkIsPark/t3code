@@ -426,14 +426,16 @@ it.effect("counts linked round trips once, hides outbound rows and skips move di
       threadId: ThreadId.make("thread:remote"),
       title: "Remote worker",
     };
-    const outbound = (key: string) =>
-      chat.recordLinkedOutbound({
+    const outbound = Effect.fn("test.outbound")(function* (key: string) {
+      yield* chat.recordLinkedOutbound({
+        sentAt: DateTime.formatIso(yield* DateTime.now),
         localThreadId: parentThreadId,
         environmentId: linkedSender.environmentId,
         targetThreadId: linkedSender.threadId,
         messageId: MessageId.make(key),
         message: "Progress",
       });
+    });
     const incoming = (messageId: MessageId) => {
       const commandId = CommandId.make("receive:" + messageId);
       return chat.withAgentSend(
@@ -507,6 +509,21 @@ it.effect("counts linked round trips once, hides outbound rows and skips move di
       (yield* history).map((row) => row.messageId),
       ["reply2", "reply1"],
     );
+    yield* TestClock.adjust("1 millis");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      threadId: parentThreadId,
+      commandId: CommandId.make("user-confirm"),
+      messageId: MessageId.make("user-confirm"),
+      text: "Please continue",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* TestClock.adjust("1 millis");
+    yield* incoming(MessageId.make("reply3"));
+    assert.equal((yield* history)[0]?.messageId, "reply3");
   }).pipe(Effect.provide(testLayer)),
 );
 
@@ -1387,6 +1404,10 @@ it.effect("repairs blank titles, rolls back invalid writes and refuses missing p
     );
     assert.deepEqual(yield* items.promote(source), item);
     assert.deepEqual(yield* items.listItems({ projectId }), [item]);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id=${parentThreadId}`;
+    yield* Effect.flip(items.unpromote(source));
+    assert.isNotNull((yield* items.unpromoteItem({ projectId, id: item.id })).removedAt);
+    assert.isEmpty(yield* items.listItems({ projectId }));
     yield* Effect.flip(
       items.recordDecision({ projectId: ProjectId.make("missing"), title: "bad" }),
     );

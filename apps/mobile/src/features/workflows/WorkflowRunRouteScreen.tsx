@@ -69,6 +69,9 @@ function QuestionCard(props: {
 }) {
   const { question, reason, onReason: setReason } = props;
   const view = readWorkflowQuestion(question);
+  const canWriteSettings = useAtomValue(
+    pts.ptsUndoRenewalSnapshot.permissionAtom(props.environmentId),
+  );
   const gt = useGT();
   const [busy, setBusy] = useState<string | null>(null);
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
@@ -146,7 +149,13 @@ function QuestionCard(props: {
               label={choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
-              disabled={!props.canAnswer || (busy !== null && busy !== choice.value)}
+              disabled={
+                !props.canAnswer ||
+                (view.abProposal?.cadence === "weekly" &&
+                  choice.value !== "Defer" &&
+                  !canWriteSettings) ||
+                (busy !== null && busy !== choice.value)
+              }
               loading={busy === choice.value}
               onPress={() => void choose(choice)}
             />
@@ -182,6 +191,11 @@ function QuestionCard(props: {
           />
         )}
       </View>
+      {props.canAnswer && view.abProposal?.cadence === "weekly" && !canWriteSettings ? (
+        <Text className="text-xs text-foreground-muted">
+          <T>Applying requires settings write permission.</T>
+        </Text>
+      ) : null}
       {props.canAnswer ? null : (
         <Text className="text-xs text-foreground-muted">
           <T>This connection can read runs but not answer them.</T>
@@ -203,14 +217,12 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     run.workflow === "pts-weekly-renewal" ||
     run.workflow === "pts-monthly-retro" ||
     node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId);
-  const watchers = useEnvironmentQuery(
-    renewal ? pts.ptsWatchersStatus({ environmentId, input: {} }) : null,
+  const snapshotQuery = useEnvironmentQuery(
+    renewal && run.endedAt !== null
+      ? pts.ptsRenewalSnapshotByRun({ environmentId, input: { runId: run.runId } })
+      : null,
   );
-  const snapshot = watchers.data?.renewalWorkflows.recentSnapshots.find(
-    (entry) =>
-      entry.runId === run.runId ||
-      node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId === entry.id),
-  );
+  const snapshot = snapshotQuery.data;
   const canUndo = useAtomValue(pts.ptsUndoRenewalSnapshot.permissionAtom(environmentId));
   const undo = useAtomCommand(pts.ptsUndoRenewalSnapshot, {
     label: "undo renewal",
@@ -382,7 +394,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
-      {snapshot === undefined ? null : snapshot.revertedAt !== null ? (
+      {snapshot == null ? null : snapshot.revertedAt !== null ? (
         <Text className="text-sm text-foreground-muted">
           <T>Reverted</T>
         </Text>

@@ -3775,8 +3775,9 @@ const layerWsRpc = (
           [WS_METHODS.ptsTestWatcherTrigger]: (input) => ptsWatchers.testWatcherTrigger(input),
           [WS_METHODS.ptsEnsureCiFailWatcher]: (input) =>
             ptsWatchers.ensureCiFailWatcher(input.projectId),
-          [WS_METHODS.ptsInstallRenewalWorkflows]: (input) =>
-            ptsRenewal.installRenewalWorkflows(input),
+          [WS_METHODS.ptsInstallRenewalWorkflows]: () => ptsRenewal.installRenewalWorkflows(),
+          [WS_METHODS.ptsGetRenewalSnapshotByRun]: ({ runId }) =>
+            ptsRenewal.getRenewalSnapshotByRun(runId),
           [WS_METHODS.ptsUndoRenewalSnapshot]: (input) =>
             ptsRenewal.undoRenewalSnapshot(input.snapshotId),
           [WS_METHODS.ptsListPosts]: (input) => ptsBoard.listPosts(input.threadId, input.sinceSeq),
@@ -3789,6 +3790,7 @@ const layerWsRpc = (
           [WS_METHODS.ptsPatchProjectMeta]: (input) => ptsMeta.patch(input),
           [WS_METHODS.ptsClearWait]: (input) => ptsBoard.clearWait(input.childThreadId),
           [WS_METHODS.ptsPromote]: (input) => ptsItems.promote(input),
+          [WS_METHODS.ptsUnpromoteItem]: (input) => ptsItems.unpromoteItem(input),
           [WS_METHODS.ptsUnpromote]: (input) => ptsItems.unpromote(input),
           [WS_METHODS.ptsRestore]: (input) => ptsItems.restore(input),
           [WS_METHODS.ptsRecordDecision]: (input) => ptsItems.recordDecision(input),
@@ -4116,7 +4118,11 @@ const layerWsRpc = (
               ),
               Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
               // The label names it to others; the session tells its own client the answer is its own.
-              Effect.map((label) => ({ label, sessionId: currentSessionId })),
+              Effect.map((label) => ({
+                label,
+                sessionId: currentSessionId,
+                canWriteSettings: currentSession.scopes.includes(AuthSettingsWriteScope),
+              })),
               Effect.flatMap((answeredBy) =>
                 workflows.answer(
                   input.runId,
@@ -4128,7 +4134,11 @@ const layerWsRpc = (
                   answeredBy,
                 ),
               ),
-              Effect.mapError(toWorkflowRequestError),
+              Effect.mapError((cause) =>
+                cause._tag === "EnvironmentAuthorizationError"
+                  ? cause
+                  : toWorkflowRequestError(cause),
+              ),
             ),
           [WS_METHODS.workflowsResume]: (input) =>
             workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),

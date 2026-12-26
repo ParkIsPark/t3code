@@ -1,5 +1,6 @@
 import { PtsError, PtsSwarmSettings, type PtsSettingsPatch } from "@t3tools/contracts/pts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,6 +15,10 @@ export class PtsSettingsService extends Context.Service<
   {
     readonly revision: () => number;
     readonly get: () => Effect.Effect<PtsSwarmSettings, PtsError>;
+    readonly compareAndPatch: (
+      expected: PtsSettingsPatch,
+      patch: PtsSettingsPatch,
+    ) => Effect.Effect<PtsSwarmSettings, PtsError>;
     readonly patch: (patch: PtsSettingsPatch) => Effect.Effect<PtsSwarmSettings, PtsError>;
   }
 >()("t3/pts/PtsSettingsService") {}
@@ -48,8 +53,15 @@ const make = Effect.gen(function* () {
     },
     Effect.mapError((cause) => new PtsError({ message: "Cannot read swarm settings.", cause })),
   );
-  const patch = Effect.fn("PtsSettingsService.patch")(function* (input: PtsSettingsPatch) {
+  const compareAndPatch = Effect.fn("PtsSettingsService.compareAndPatch")(function* (
+    expected: PtsSettingsPatch,
+    input: PtsSettingsPatch,
+  ) {
     const current = yield* get();
+    for (const key of Object.keys(expected) as (keyof PtsSettingsPatch)[]) {
+      if (!NodeUtil.isDeepStrictEqual(current[key], expected[key]))
+        return yield* new PtsError({ message: "The renewal target has changed since review." });
+    }
     const next = yield* decodeSettings({
       ...current,
       ...input,
@@ -74,6 +86,9 @@ const make = Effect.gen(function* () {
     revision++;
     return next;
   }, lock.withPermits(1));
-  return PtsSettingsService.of({ get, patch, revision: () => revision });
+  const patch = Effect.fn("PtsSettingsService.patch")((input: PtsSettingsPatch) =>
+    compareAndPatch({}, input),
+  );
+  return PtsSettingsService.of({ get, patch, compareAndPatch, revision: () => revision });
 });
 export const layer = Layer.effect(PtsSettingsService, make);

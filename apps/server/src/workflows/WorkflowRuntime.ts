@@ -14,7 +14,6 @@ import type {
   WorkflowDefinitionProblem,
 } from "@t3tools/contracts/workflow";
 import * as Cause from "effect/Cause";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -40,8 +39,7 @@ import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as Workflows from "./Workflows.ts";
 
-/** A folder of definition files, or one file, in place of the folder in the T3 home. */
-const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
+import { DEFINITION_FILE, definitionLocation, workflowSource } from "./WorkflowSource.ts";
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
@@ -50,9 +48,6 @@ const RELOAD_SETTLE = "300 millis";
 const HELD_RETRY = "15 seconds";
 // A folder that could not be listed is looked at again, since no file event may follow.
 const LIST_RETRY = "30 seconds";
-// A leading dot is how a file is kept out: a draft being checked, an editor's swap file.
-// One name in the folder, never a path: the name is also the key a save and a removal go by.
-const DEFINITION_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
 const NAMING =
   "Name the file with letters, digits, dashes, underscores and dots, ending in .ts: for example release.ts.";
 
@@ -343,9 +338,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const target = path.resolve(where);
-  const single = DEFINITION_FILE.test(path.basename(target));
-  const directory = single ? path.dirname(target) : target;
+  const { target, single, directory } = definitionLocation(path, where);
   yield* Effect.ignore(fileSystem.makeDirectory(directory, { recursive: true }));
   const outer = yield* Scope.Scope;
   const services = yield* Effect.context<R | Path.Path>();
@@ -905,12 +898,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
   const path = yield* Path.Path;
   const outer = yield* Scope.Scope;
   const services = yield* Effect.context<R>();
-  const target = path.resolve(where);
-  const single = DEFINITION_FILE.test(path.basename(target));
+  const { single, directory } = definitionLocation(path, where);
   const off = { message: Workflows.OFF };
   const offDefinitions = WorkflowDefinitions.of({
     read: Effect.succeed({
-      directory: single ? path.dirname(target) : target,
+      directory,
       single,
       files: [],
       problems: [off],
@@ -1063,12 +1055,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
  */
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
-    const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
-    const where = Option.getOrElse(override, () => config.workflowsDir);
+    const where = yield* workflowSource(config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
     const gated = yield* gate(
       make(

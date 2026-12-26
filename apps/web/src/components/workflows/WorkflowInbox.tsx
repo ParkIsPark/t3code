@@ -18,12 +18,14 @@ import {
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type WorkflowRunReference,
   type WorkflowRunSubject,
   type WorkflowStep,
   WorkflowRequestError,
+  type WorkflowRun,
 } from "@t3tools/contracts/workflow";
 import { useMessages, part, plural, T, useGT, Var } from "gt-react";
 import {
@@ -48,6 +50,7 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
@@ -57,7 +60,12 @@ import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ScrollArea } from "../ui/scroll-area";
-import { PtsRenewalProposalCard, PtsRenewalRunUndo } from "../pts/PtsRenewalProposalCard";
+import {
+  PtsRenewalProposalCard,
+  PtsRenewalRunUndo,
+  PtsRenewalSettingsNote,
+} from "../pts/PtsRenewalProposalCard";
+import { renewalChoiceWritesSettings } from "../pts/ptsPresentation";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
@@ -248,6 +256,9 @@ export function WorkflowInbox({
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
   );
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const mayChoose = (view: WorkflowInboxAsk["view"], choice: string) =>
+    canWriteSettings || !renewalChoiceWritesSettings(view, choice);
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow answer",
     reportFailure: false,
@@ -684,6 +695,7 @@ export function WorkflowInbox({
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
+    if (!mayChoose(question.view, choice.value)) return;
     const reason = reasonFor(question.key);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
@@ -763,6 +775,7 @@ export function WorkflowInbox({
       if (!/^[1-9]$/.test(event.key) || !deciding) return false;
       const choice = ask.view.choices[Number(event.key) - 1];
       if (choice === undefined || pending.has(ask.key)) return false;
+      if (!mayChoose(ask.view, choice.value)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
       if (choice.requireReason && reasonFor(ask.key) === "") {
@@ -1388,6 +1401,8 @@ export function WorkflowInbox({
               error={errors.get(ask.key) ?? null}
               armed={armed?.key === ask.key ? armed.choice : null}
               canAnswer={canAnswer}
+              canChoose={(choice) => mayChoose(ask.view, choice)}
+              liveRun={runNode?.run ?? null}
               environmentId={environmentId}
               reasonRef={reasonInput}
               steps={detail.data?.steps ?? []}
@@ -1613,6 +1628,8 @@ function InboxPreview({
   error,
   armed,
   canAnswer,
+  canChoose,
+  liveRun,
   environmentId,
   reasonRef,
   steps,
@@ -1639,6 +1656,10 @@ function InboxPreview({
   readonly error: string | null;
   readonly armed: string | null;
   readonly canAnswer: boolean;
+  /** Whether this device may give that answer, where it may answer at all. */
+  readonly canChoose: (choice: string) => boolean;
+  /** The row's run as it is now: an answered row keeps the run as it was when asked. */
+  readonly liveRun: WorkflowRun | null;
   readonly environmentId: EnvironmentId;
   readonly reasonRef: React.RefObject<HTMLTextAreaElement | null>;
   readonly steps: ReadonlyArray<WorkflowStep>;
@@ -1766,11 +1787,7 @@ function InboxPreview({
       </div>
       <div className="shrink-0 border-t bg-card px-4 py-3">
         {answered !== null || closedElsewhere ? (
-          <PtsRenewalRunUndo
-            environmentId={environmentId}
-            run={run}
-            undoSnapshotId={view.abProposal?.undoSnapshotId}
-          />
+          <PtsRenewalRunUndo environmentId={environmentId} run={liveRun} />
         ) : view.abProposal === undefined ? null : (
           <PtsRenewalProposalCard proposal={view.abProposal} />
         )}
@@ -1798,7 +1815,7 @@ function InboxPreview({
                   <button
                     key={choice.value}
                     type="button"
-                    disabled={locked}
+                    disabled={locked || !canChoose(choice.value)}
                     aria-pressed={isArmed}
                     onClick={() => onSubmit(choice)}
                     className={cn(
@@ -1824,6 +1841,9 @@ function InboxPreview({
                 );
               })}
             </div>
+            {canAnswer && view.choices.some((choice) => !canChoose(choice.value)) ? (
+              <PtsRenewalSettingsNote />
+            ) : null}
             <Textarea
               ref={reasonRef}
               size="sm"

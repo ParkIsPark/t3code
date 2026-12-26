@@ -14,7 +14,7 @@ export function PtsProjectItemRow(props: {
   readonly item: PtsProjectItem;
   readonly onOpenSource: (threadId: ThreadId, seq: number) => void;
   /** Null when this device may not change the board. */
-  readonly onUnpromote: ((threadId: ThreadId, seq: number) => void) | null;
+  readonly onUnpromote: (() => void) | null;
 }) {
   const { item, onOpenSource, onUnpromote } = props;
   const gt = useGT();
@@ -42,13 +42,9 @@ export function PtsProjectItemRow(props: {
         ) : null}
       </div>
       <span className="flex h-5 shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
-        {source !== null && onUnpromote !== null ? (
+        {onUnpromote !== null ? (
           <span className="opacity-0 group-hover/item:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-            <Button
-              variant="ghost-muted"
-              size="micro"
-              onClick={() => onUnpromote(source.threadId, source.seq)}
-            >
+            <Button variant="ghost-muted" size="micro" onClick={onUnpromote}>
               <T context="button: take a post off the project board">Unpromote</T>
             </Button>
           </span>

@@ -6,6 +6,7 @@ import {
   atomCommandFailureMessage,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   WorkflowQuestion,
@@ -57,12 +58,14 @@ import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
-import { useEnvironmentSessionId } from "../../state/session";
+import { useEnvironmentScope, useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { PtsRenewalSettingsNote } from "../pts/PtsRenewalProposalCard";
+import { renewalChoiceWritesSettings } from "../pts/ptsPresentation";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -2008,6 +2011,9 @@ function WorkflowQuestionCard({
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
   );
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const mayChoose = (choice: string) =>
+    canWriteSettings || !renewalChoiceWritesSettings(view, choice);
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "workflow answer",
   });
@@ -2081,7 +2087,7 @@ function WorkflowQuestionCard({
             <Button
               size="sm"
               variant={index === 0 ? "default" : "outline"}
-              disabled={busy || !canAnswer}
+              disabled={busy || !canAnswer || !mayChoose(choice.value)}
               onClick={() => void choose(choice)}
             >
               {choice.value}
@@ -2092,6 +2098,9 @@ function WorkflowQuestionCard({
           </div>
         ))}
       </div>
+      {canAnswer && view.choices.some((choice) => !mayChoose(choice.value)) ? (
+        <PtsRenewalSettingsNote />
+      ) : null}
       {reason === null || (question.thread !== null && reachable) ? (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {reason === null ? (

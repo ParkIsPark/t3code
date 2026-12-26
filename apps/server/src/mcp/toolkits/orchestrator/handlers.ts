@@ -1,5 +1,8 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
+import * as DateTime from "effect/DateTime";
+import * as Schedule from "effect/Schedule";
+import { isDatabaseBusy } from "../../../persistence/Migrations.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { PtsProjectChatService } from "../../../pts/PtsProjectChatService.ts";
@@ -237,6 +240,7 @@ const handlers = {
     // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>
       Effect.gen(function* () {
+        const sentAt = DateTime.formatIso(yield* DateTime.now);
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
         const chat = yield* Effect.serviceOption(PtsProjectChatService);
@@ -244,13 +248,21 @@ const handlers = {
           // Delivery already succeeded. Preserve the delegation follow-up even if the local record fails.
           yield* chat.value
             .recordLinkedOutbound({
+              sentAt,
               localThreadId: scope.thread.threadId,
               environmentId,
               targetThreadId: sent.threadId,
               messageId: sent.messageId,
               message: input.message,
             })
-            .pipe(Effect.catch(() => Effect.logWarning("Could not record a linked thread send.")));
+            .pipe(
+              Effect.retry({
+                schedule: Schedule.spaced("50 millis"),
+                times: 2,
+                while: (error) => isDatabaseBusy(error.cause),
+              }),
+              Effect.catch(() => Effect.logWarning("Could not record a linked thread send.")),
+            );
         }
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),

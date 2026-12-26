@@ -544,6 +544,7 @@ function RenewalLoops(props: {
   const install = useAtomCommand(ptsInstallRenewalWorkflows, { reportFailure: false });
   const [sending, setSending] = useState(false);
   const installed = status.weeklyInstalled && status.monthlyInstalled;
+  const blockedReason = installed ? null : (status.installBlockedReason ?? null);
   const snapshots = status.recentSnapshots.slice(0, SHOWN_ENTRIES);
   const run = async () => {
     setSending(true);
@@ -561,7 +562,11 @@ function RenewalLoops(props: {
       actions={
         <>
           {installed ? null : (
-            <Button size="xs" disabled={sending || !canInstall} onClick={() => void run()}>
+            <Button
+              size="xs"
+              disabled={sending || !canInstall || blockedReason !== null}
+              onClick={() => void run()}
+            >
               <T>Install renewal workflows</T>
             </Button>
           )}
@@ -591,6 +596,11 @@ function RenewalLoops(props: {
           <InstalledBadge installed={status.monthlyInstalled} />
         </li>
       </ul>
+      {blockedReason === null ? null : (
+        <p className="mt-2 text-xs wrap-anywhere text-warning-foreground" dir="auto">
+          {blockedReason}
+        </p>
+      )}
       {status.workflowsEnabled ? null : (
         <p className="mt-2 text-xs text-warning-foreground">
           <T>

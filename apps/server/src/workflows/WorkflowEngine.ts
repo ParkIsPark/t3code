@@ -1,5 +1,8 @@
 // The workflow service on Effect's workflow engine. Loaded only when workflows are enabled: the
 // engine's modules are not worth their load time on a server that registers none.
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
+import * as Predicate from "effect/Predicate";
 import * as Cause from "effect/Cause";
 import * as ClusterWorkflowEngine from "effect/cluster/ClusterWorkflowEngine";
 import * as EntityAddress from "effect/cluster/EntityAddress";
@@ -52,6 +55,7 @@ import {
   type EngineWorkflow,
   engineTag,
   engineWorkflow,
+  isRenewalQuestion,
   layerDefinition,
   text,
   wakeOf,
@@ -1264,6 +1268,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
+  const needsAnswer = (wait: WorkflowStore.WaitRow) =>
+    wait.request_json !== null && isRenewalQuestion(WorkflowStore.jsonValue(wait.request_json));
+  const notForRenewal = (name: string) =>
+    new WorkflowInputError({ problem: `${name} requires an authorized workflow answer.` });
   const notForQueue = (name: string) =>
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
@@ -1300,6 +1308,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (source !== "grant" && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
+      if (typeof source !== "object" && needsAnswer(wait)) return yield* notForRenewal(wait.name);
       const answered = yield* answerOf(wait, value, sender);
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       const checked = yield* checkOutput(
@@ -1311,7 +1320,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
         });
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
+      if (
+        yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id, wait.token)
+      ) {
         yield* wake(wait, answered ?? woke);
         return "delivered" as const;
       }
@@ -1339,13 +1350,23 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
       }
+      if (needsAnswer(late)) {
+        yield* store.mailDelete(options.id);
+        return yield* notForRenewal(late.name);
+      }
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
       const answered = stamped(late, value, sender) ?? woke;
       if (Result.isFailure(yield* checkOutput(schema, WorkflowStore.jsonText(answered.value)))) {
         return "buffered" as const;
       }
-      const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, answered);
+      const outcome = yield* store.mailDeliver(
+        options.id,
+        late.run_id,
+        late.name,
+        answered,
+        late.token,
+      );
       if (outcome === "delivered") {
         yield* wake(late, answered);
         return "delivered" as const;
@@ -1371,6 +1392,23 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
+      // Check the very wait whose token is claimed below, even if a run reuses a question name.
+      if (
+        !answeredBy?.canWriteSettings &&
+        !(Predicate.isObject(value) && value.choice === "Defer")
+      ) {
+        const request = WorkflowStore.jsonValue(wait.request_json);
+        if (isRenewalQuestion(request)) {
+          const data = request.data;
+          if (
+            (Predicate.isObject(data) &&
+              (data.renewalCadence === "weekly" || data.targetKind === "pts-settings")) ||
+            (yield* store.run(runId))?.workflow === "pts-weekly-renewal"
+          ) {
+            return yield* rpcAuthorizationError(AuthSettingsWriteScope);
+          }
+        }
+      }
       // Named by this asking of the question, so every answer to it is one signal.
       yield* signalWait(
         { runId, wait: name },
@@ -1407,11 +1445,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const valueJson = WorkflowStore.jsonText(value);
     let woken = 0;
     for (const wait of yield* store.waitsOn(address.channel, address.workflow)) {
+      if (needsAnswer(wait)) continue;
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
-      if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) continue;
+      if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke, undefined, wait.token)))
+        continue;
       yield* wake(wait, woke);
       woken++;
     }

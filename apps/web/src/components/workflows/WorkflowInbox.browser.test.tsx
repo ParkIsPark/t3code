@@ -60,14 +60,15 @@ const state = vi.hoisted(() => ({
   commands: [] as Array<unknown>,
   fail: null as string | null,
   references: {} as Record<string, ReadonlyArray<unknown>>,
-  watchers: { query: "watchers" },
-  snapshots: [] as ReadonlyArray<PtsRenewalSnapshot>,
+  /** What each run applied, as the server reads it for that run alone. */
+  snapshots: {} as Record<string, PtsRenewalSnapshot>,
   // What the live subscription says once an answer lands.
   onAnswer: null as (() => void) | null,
   // Holds the answer's reply until it settles, as on a slow connection.
   reply: null as Promise<void> | null,
 }));
 const canOperate = Atom.make(true);
+const session = vi.hoisted(() => ({ canWriteSettings: true }));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -89,19 +90,22 @@ vi.mock(import("../../state/pts"), async (original) => {
   const actual = await original();
   return {
     ...actual,
-    ptsWatchersStatusAtom: (() => state.watchers) as never,
+    ptsRenewalSnapshotByRunAtom: ((_: unknown, snapshotOf: string) => ({ snapshotOf })) as never,
     ptsUndoRenewalSnapshot: { ...actual.ptsUndoRenewalSnapshot, permissionAtom: () => canOperate },
   };
 });
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => session.canWriteSettings,
+}));
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((request: unknown) => {
     const answered = (data: unknown) => ({ data, error: null, isPending: false, refresh: vi.fn() });
     if (request === null) return answered(null);
     if (request === state.live) return answered(state.snapshot);
-    if (request === state.watchers) {
-      return answered({ renewalWorkflows: { recentSnapshots: state.snapshots } });
-    }
+    const { snapshotOf } = request as { snapshotOf?: string };
+    if (snapshotOf !== undefined) return answered(state.snapshots[snapshotOf] ?? null);
     const runId = (request as { runId?: string }).runId ?? "";
     if (state.snapshot.runs.some((listed) => (listed as { runId?: string }).runId === runId)) {
       return answered({ run: null, steps: [], references: state.references[runId] ?? [] });
@@ -214,7 +218,8 @@ function setup() {
   state.commands = [];
   state.fail = null;
   state.references = {};
-  state.snapshots = [];
+  state.snapshots = {};
+  session.canWriteSettings = true;
   state.onAnswer = null;
   state.reply = null;
 }
@@ -295,8 +300,8 @@ describe("WorkflowInbox", () => {
       },
     };
     state.snapshot = { workflows: [], runs: [renewal], questions: [ask] };
-    state.snapshots = [
-      {
+    state.snapshots = {
+      r: {
         id: "snapshot",
         runId: "r",
         cadence: "weekly",
@@ -307,7 +312,7 @@ describe("WorkflowInbox", () => {
         appliedAt: at(2),
         revertedAt: null,
       },
-    ];
+    };
     const inbox = (scope: "needs-you" | "all") => (
       <WorkflowInbox
         environmentId={environmentId}
@@ -336,18 +341,38 @@ describe("WorkflowInbox", () => {
     }
     await expect.element(screen.getByText("Current worker limit is 3.")).toBeVisible();
 
+    // Without the right to change settings, only putting it off is left.
+    session.canWriteSettings = false;
+    await screen.rerender(inbox("needs-you"));
+    await expect.element(screen.getByRole("button", { name: /Apply B/ })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: /Defer/ })).toBeEnabled();
+    await userEvent.keyboard("2");
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .element(screen.getByText("You can still defer it.", { exact: false }))
+      .toBeVisible();
+    expect(state.commands).toEqual([]);
+
+    session.canWriteSettings = true;
+    await screen.rerender(inbox("needs-you"));
     await userEvent.keyboard("2");
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(state.commands).toEqual([{ runId: "r", name: "triage", choice: "Apply B" }]),
     );
 
-    state.snapshot = { workflows: [], runs: [{ ...renewal, status: "completed" }], questions: [] };
+    // The run applies the change after it is answered, so undo waits for it to end.
+    state.snapshot = { workflows: [], runs: [{ ...renewal, status: "running" }], questions: [] };
+    await screen.rerender(inbox("needs-you"));
+    const undo = screen.getByRole("button", { name: "Undo applied change" });
+    await expect.element(undo).not.toBeInTheDocument();
+    const ended = { ...renewal, status: "completed", updatedAt: at(3), endedAt: at(3) };
+    state.snapshot = { workflows: [], runs: [ended], questions: [] };
     await screen.rerender(inbox("all"));
-    await screen.getByRole("button", { name: "Undo applied change" }).click();
+    await undo.click();
     await vi.waitFor(() => expect(state.commands.at(-1)).toEqual({ snapshotId: "snapshot" }));
 
-    state.snapshots = [{ ...state.snapshots[0]!, revertedAt: at(3) }];
+    state.snapshots = { r: { ...state.snapshots.r!, revertedAt: at(4) } };
     await screen.rerender(inbox("all"));
     await expect.element(screen.getByText("Reverted")).toBeVisible();
   });

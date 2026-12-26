@@ -17,6 +17,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Config from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { definitionLocation, workflowSource } from "../workflows/WorkflowSource.ts";
 import * as Items from "./PtsProjectItemService.ts";
 import * as Meta from "./PtsProjectMetaService.ts";
 import * as Settings from "./PtsSettingsService.ts";
@@ -93,9 +94,10 @@ export class PtsRenewalWorkflows extends Context.Service<
   PtsRenewalWorkflows,
   {
     readonly getStatus: () => Effect.Effect<PtsRenewalWorkflowsStatus, PtsError>;
-    readonly installRenewalWorkflows: (options?: {
-      readonly overwrite?: boolean;
-    }) => Effect.Effect<PtsRenewalWorkflowsStatus, PtsError>;
+    readonly getRenewalSnapshotByRun: (
+      runId: string,
+    ) => Effect.Effect<PtsRenewalSnapshot | null, PtsError>;
+    readonly installRenewalWorkflows: () => Effect.Effect<PtsRenewalWorkflowsStatus, PtsError>;
     readonly recordRenewalSnapshot: (
       input: RecordInput,
     ) => Effect.Effect<PtsRenewalSnapshot, PtsError>;
@@ -119,34 +121,52 @@ const make = Effect.gen(function* () {
   const server = yield* ServerSettings.ServerSettingsService;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { workflowsDir } = yield* Config.ServerConfig;
+  const config = yield* Config.ServerConfig;
+  const {
+    target,
+    single,
+    directory: workflowsDir,
+  } = definitionLocation(path, yield* workflowSource(config.workflowsDir).pipe(Effect.orDie));
+  const installBlockedReason = single
+    ? "T3CODE_WORKFLOWS points to a single file. Select a directory to install renewal workflows."
+    : null;
   const lock = yield* Semaphore.make(1);
   const file = (cadence: Cadence) => path.join(workflowsDir, filenames[cadence]);
   const columns = sql`id,run_id AS runId,cadence,target_kind AS targetKind,target_id AS targetId,choice,summary,applied_at AS appliedAt,reverted_at AS revertedAt`;
+  const installed = (cadence: Cadence) =>
+    single && target !== file(cadence) ? Effect.succeed(false) : fs.exists(file(cadence));
+  const getRenewalSnapshotByRun = Effect.fn("PtsRenewalWorkflows.getRenewalSnapshotByRun")(
+    function* (runId: string) {
+      const [snapshot] =
+        yield* sql<PtsRenewalSnapshot>`SELECT ${columns} FROM pts_renewal_snapshots WHERE run_id=${runId} ORDER BY applied_at DESC,rowid DESC LIMIT 1`;
+      return snapshot ?? null;
+    },
+    Effect.mapError(error),
+  );
   const getStatus = Effect.fn("PtsRenewalWorkflows.getStatus")(function* () {
     return {
-      weeklyInstalled: yield* fs.exists(file("weekly")),
-      monthlyInstalled: yield* fs.exists(file("monthly")),
+      installBlockedReason,
+      weeklyInstalled: yield* installed("weekly"),
+      monthlyInstalled: yield* installed("monthly"),
       workflowsEnabled: (yield* server.getSettings).workflowsEnabled,
       recentSnapshots:
         yield* sql<PtsRenewalSnapshot>`SELECT ${columns} FROM pts_renewal_snapshots ORDER BY applied_at DESC,rowid DESC LIMIT 10`,
     };
   }, Effect.mapError(error));
   const installRenewalWorkflows = Effect.fn("PtsRenewalWorkflows.installRenewalWorkflows")(
-    function* (options: { readonly overwrite?: boolean } = {}) {
+    function* () {
+      if (installBlockedReason) return yield* new PtsError({ message: installBlockedReason });
       yield* fs.makeDirectory(workflowsDir, { recursive: true });
       for (const cadence of ["weekly", "monthly"] as const) {
-        const target = file(cadence);
-        if (!options.overwrite && (yield* fs.exists(target))) continue;
-        if (options.overwrite) {
-          const draft = yield* fs.makeTempFileScoped({ directory: workflowsDir, prefix: ".pts-" });
-          yield* fs.writeFileString(draft, definition(cadence));
-          yield* fs.rename(draft, target);
-        } else yield* fs.writeFileString(target, definition(cadence), { flag: "wx" });
+        yield* fs.writeFileString(file(cadence), definition(cadence), { flag: "wx" }).pipe(
+          Effect.catchIf(
+            (cause) => cause.reason._tag === "AlreadyExists",
+            () => Effect.void,
+          ),
+        );
       }
       return yield* getStatus();
     },
-    Effect.scoped,
     lock.withPermits(1),
     Effect.mapError(error),
   );
@@ -169,11 +189,7 @@ const make = Effect.gen(function* () {
       if (snapshot.revertedAt) return snapshot;
       if (row.targetKind === "pts-settings") {
         const after = yield* decodeSettings(afterJson);
-        const current = yield* settings.get();
-        for (const key of Object.keys(after) as (keyof PtsSettingsPatch)[]) {
-          if ((yield* encode(current[key])) !== (yield* encode(after[key]))) return yield* stale();
-        }
-        yield* settings.patch(yield* decodeSettings(beforeJson));
+        yield* settings.compareAndPatch(after, yield* decodeSettings(beforeJson));
       } else {
         const projectId = ProjectId.make(row.targetId);
         if (row.targetKind === "project-instructions") {
@@ -231,7 +247,7 @@ const make = Effect.gen(function* () {
       const maxWorking = (yield* settings.get()).maxWorking;
       const count = samples.reduce((n, row) => n + Number(row.samples), 0);
       const evidenceSummary =
-        "일 카드 2 × 모델 3 × 2회 · " +
+        "2 task cards × 3 models × 2 runs · " +
         count +
         "/12 measured runs in 7 days. " +
         samples
@@ -285,10 +301,10 @@ const make = Effect.gen(function* () {
         summary: choice === "Apply A" ? proposal.optionA : proposal.optionB,
       };
       if (cadence === "weekly") {
-        if ((yield* settings.get()).maxWorking !== before.maxWorking) return yield* stale();
+        if (before.maxWorking === undefined) return yield* stale();
         const after = { maxWorking: choice === "Apply A" ? 2 : 4 };
         yield* recordRenewalSnapshot({ ...input, targetKind: "pts-settings", after });
-        yield* settings.patch(after);
+        yield* settings.compareAndPatch({ maxWorking: before.maxWorking }, after);
       } else {
         const projectId = ProjectId.make(targetId);
         const current = yield* meta.get(projectId);
@@ -309,6 +325,7 @@ const make = Effect.gen(function* () {
   );
   return PtsRenewalWorkflows.of({
     getStatus,
+    getRenewalSnapshotByRun,
     installRenewalWorkflows,
     recordRenewalSnapshot,
     undoRenewalSnapshot,

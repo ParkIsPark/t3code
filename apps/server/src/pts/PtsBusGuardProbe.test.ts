@@ -32,7 +32,23 @@ it.effect.each([
     xml: "",
     stderr: "\ufffd\ufffd\ufffd\ufffd",
     stderrInvalidUtf8: true,
+    status: "unavailable",
+  },
+  {
+    platform: "win32",
+    code: 1,
+    xml: "",
+    stderr: "오류: 지정된 파일을 찾을 수 없습니다.",
+    stderrInvalidUtf8: false,
     status: "not_installed",
+  },
+  {
+    platform: "win32",
+    code: 1,
+    xml: "",
+    stderr: "ERROR: The system cannot find the file specified.",
+    stderrInvalidUtf8: true,
+    status: "unavailable",
   },
   {
     platform: "win32",

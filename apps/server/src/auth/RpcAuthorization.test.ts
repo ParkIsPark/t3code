@@ -61,11 +61,20 @@ describe("RPC authorization scopes", () => {
       AuthOrchestrationOperateScope,
     );
     expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.ptsGetResources)).toBe(false);
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsUndoRenewalSnapshot)).toBe(
+      AuthSettingsWriteScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.ptsUndoRenewalSnapshot]).toBe(
+      AuthSettingsWriteScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetRenewalSnapshotByRun)).toBe(
+      AuthOrchestrationReadScope,
+    );
     for (const method of [
       WS_METHODS.ptsTestWatcherTrigger,
       WS_METHODS.ptsEnsureCiFailWatcher,
       WS_METHODS.ptsInstallRenewalWorkflows,
-      WS_METHODS.ptsUndoRenewalSnapshot,
+      WS_METHODS.ptsUnpromoteItem,
       WS_METHODS.ptsAcquireLock,
       WS_METHODS.ptsReleaseLock,
       WS_METHODS.ptsRequestLockRelease,

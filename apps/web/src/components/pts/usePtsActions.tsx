@@ -6,10 +6,20 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { PtsPatchProjectMeta, PtsPinnedArtifact } from "@t3tools/contracts/pts";
+import type {
+  PtsPatchProjectMeta,
+  PtsPinnedArtifact,
+  PtsProjectItem,
+} from "@t3tools/contracts/pts";
 import { useGT, useMessages } from "gt-react";
 
-import { ptsPatchProjectMeta, ptsPromote, ptsRestore, ptsUnpromote } from "../../state/pts";
+import {
+  ptsPatchProjectMeta,
+  ptsPromote,
+  ptsRestore,
+  ptsUnpromote,
+  ptsUnpromoteItem,
+} from "../../state/pts";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { listMarkdownTasks } from "./markdownChecklist";
@@ -42,11 +52,12 @@ export function usePtsPromotion(environmentId: EnvironmentId) {
   const report = usePtsResult();
   const canPromote = useAtomValue(ptsPromote.permissionAtom(environmentId));
   const runPromote = useAtomCommand(ptsPromote, { reportFailure: false });
+  const canUnpromoteItem = useAtomValue(ptsUnpromoteItem.permissionAtom(environmentId));
   const runUnpromote = useAtomCommand(ptsUnpromote, { reportFailure: false });
+  const runUnpromoteItem = useAtomCommand(ptsUnpromoteItem, { reportFailure: false });
   const runRestore = useAtomCommand(ptsRestore, { reportFailure: false });
 
-  const unpromote = async (threadId: ThreadId, seq: number) => {
-    const result = await runUnpromote({ environmentId, input: { threadId, seq } });
+  const reportRemoval = (result: AtomCommandResult<PtsProjectItem, unknown>) => {
     if (!report(gt`Could not remove from the project board`, result)) return;
     if (result._tag !== "Success") return;
     const { projectId, id, title } = result.value;
@@ -66,6 +77,13 @@ export function usePtsPromotion(environmentId: EnvironmentId) {
     );
   };
 
+  const unpromote = async (threadId: ThreadId, seq: number) =>
+    reportRemoval(await runUnpromote({ environmentId, input: { threadId, seq } }));
+
+  /** Goes by the item itself, which may have no source post or have outlived it. */
+  const unpromoteItem = async ({ projectId, id }: Pick<PtsProjectItem, "projectId" | "id">) =>
+    reportRemoval(await runUnpromoteItem({ environmentId, input: { projectId, id } }));
+
   const promote = async (threadId: ThreadId, seq: number) => {
     const result = await runPromote({ environmentId, input: { threadId, seq } });
     if (!report(gt`Could not add to the project board`, result)) return;
@@ -83,7 +101,7 @@ export function usePtsPromotion(environmentId: EnvironmentId) {
     );
   };
 
-  return { canPromote, promote, unpromote };
+  return { canPromote, canUnpromoteItem, promote, unpromote, unpromoteItem };
 }
 
 /** Saves edits to a project's shared context; every call resolves to whether it was saved. */

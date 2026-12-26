@@ -22,7 +22,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import type { PtsWatchersStatus } from "@t3tools/contracts/pts";
+import type { PtsRenewalSnapshot } from "@t3tools/contracts/pts";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -59,7 +59,7 @@ import {
 } from "./WorkflowSubject.tsx";
 import { WorkflowTimeline } from "./WorkflowTimeline.tsx";
 
-const noWatchers = Atom.make(AsyncResult.initial<PtsWatchersStatus>());
+const noWatchers = Atom.make(AsyncResult.initial<PtsRenewalSnapshot | null>());
 
 // Module-level, so the field is focused when it mounts and not again on each render.
 function focusOnMount(input: TextInputRef | null) {
@@ -85,6 +85,9 @@ function QuestionCard(props: {
   const m = useMessages();
   const { question, reason, onReason: setReason } = props;
   const view = readWorkflowQuestion(question);
+  const canWriteSettings = useAtomValue(
+    pts.ptsUndoRenewalSnapshot.permissionAtom(props.environmentId),
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
     if (busy !== null || !props.canAnswer) return;
@@ -176,7 +179,13 @@ function QuestionCard(props: {
               label={choice.value}
               tone={index === 0 ? "primary" : "secondary"}
               fullWidth
-              disabled={!props.canAnswer || busy !== null}
+              disabled={
+                !props.canAnswer ||
+                busy !== null ||
+                (view.abProposal?.cadence === "weekly" &&
+                  choice.value !== "Defer" &&
+                  !canWriteSettings)
+              }
               onPress={() => void choose(choice)}
             />
             {choice.description === null ? null : (
@@ -215,6 +224,11 @@ function QuestionCard(props: {
           <Button tone="text" label={m(msg("Ask the agent first"))} onPress={props.onOpenThread} />
         )}
       </View>
+      {props.canAnswer && view.abProposal?.cadence === "weekly" && !canWriteSettings ? (
+        <Text fontSize={12} color={theme.muted}>
+          {m(msg("Applying requires settings write permission."))}
+        </Text>
+      ) : null}
       {props.canAnswer ? null : (
         <Text fontSize={12} color={theme.muted}>
           {m(msg("This connection can read runs but not answer them."))}
@@ -235,15 +249,12 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     run.workflow === "pts-weekly-renewal" ||
     run.workflow === "pts-monthly-retro" ||
     node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId);
-  const watchersResult = useAtomValue(
-    renewal ? pts.ptsWatchersStatus({ environmentId, input: {} }) : noWatchers,
+  const snapshotResult = useAtomValue(
+    renewal && run.endedAt !== null
+      ? pts.ptsRenewalSnapshotByRun({ environmentId, input: { runId: run.runId } })
+      : noWatchers,
   );
-  const watchers = AsyncResult.getOrElse(watchersResult, () => null);
-  const snapshot = watchers?.renewalWorkflows.recentSnapshots.find(
-    (entry) =>
-      entry.runId === run.runId ||
-      node.questions.some((q) => readWorkflowQuestion(q).abProposal?.undoSnapshotId === entry.id),
-  );
+  const snapshot = AsyncResult.getOrElse(snapshotResult, () => null);
   const canUndo = useAtomValue(pts.ptsUndoRenewalSnapshot.permissionAtom(environmentId));
   const subjectOpener = useWorkflowSubjectOpener(environmentId);
   const threadTarget = useWorkflowThreadTarget(environmentId);
@@ -405,7 +416,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
-      {snapshot === undefined ? null : snapshot.revertedAt !== null ? (
+      {snapshot == null ? null : snapshot.revertedAt !== null ? (
         <Text key="reverted" fontSize={14} color={theme.muted}>
           {m(msg("Reverted"))}
         </Text>

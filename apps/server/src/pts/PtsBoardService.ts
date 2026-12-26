@@ -509,7 +509,13 @@ const make = Effect.gen(function* () {
     JOIN orchestration_v2_projection_threads c ON c.thread_id=s.child AND c.project_id=b.project_id
       AND c.deleted_at IS NULL AND c.archived_at IS NULL
     LEFT JOIN pts_board_waits w ON w.child_thread_id=s.child
-    WHERE NOT EXISTS (SELECT 1 FROM pts_board_posts p WHERE p.thread_id=s.thread_id AND
+    WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=s.child
+      AND r.status NOT IN ('completed','failed','cancelled','interrupted','rolled_back'))
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+      WHERE q.thread_id=s.child AND q.status='pending')
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns t
+      WHERE t.thread_id=s.child AND t.status IN ('pending','running'))
+    AND NOT EXISTS (SELECT 1 FROM pts_board_posts p WHERE p.thread_id=s.thread_id AND
       ((p.kind='done' AND p.from_handle=s.handle) OR (p.kind='retire' AND json_valid(p.payload_json)
         AND coalesce(json_extract(p.payload_json,'$.handle'),p.from_handle)=s.handle)))`;
   const activeWorkers = Effect.fn("PtsBoardService.activeWorkers")(() =>

@@ -23,6 +23,7 @@ export class PtsProjectItemService extends Context.Service<
   {
     readonly promote: (source: typeof PtsBoardSource.Type) => ItemResult;
     readonly unpromote: (source: typeof PtsBoardSource.Type) => ItemResult;
+    readonly unpromoteItem: (key: typeof PtsItemKey.Type) => ItemResult;
     readonly restore: (key: typeof PtsItemKey.Type) => ItemResult;
     readonly recordDecision: (input: typeof PtsRecordDecision.Type) => ItemResult;
     readonly listItems: (
@@ -99,6 +100,17 @@ const make = Effect.gen(function* () {
     sql.withTransaction,
     Effect.mapError(itemError),
   );
+  const unpromoteItem = Effect.fn("PtsProjectItemService.unpromoteItem")(
+    function* ({ projectId, id }: typeof PtsItemKey.Type) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      return yield* item(
+        yield* sql`UPDATE pts_project_items SET removed_at=COALESCE(removed_at,${now})
+        WHERE project_id=${projectId} AND id=${id} RETURNING ${columns}`,
+      );
+    },
+    sql.withTransaction,
+    Effect.mapError(itemError),
+  );
   const restore = Effect.fn("PtsProjectItemService.restore")(
     function* ({ projectId, id }: typeof PtsItemKey.Type) {
       return yield* item(
@@ -131,6 +143,13 @@ const make = Effect.gen(function* () {
       WHERE project_id=${projectId} AND (${includeRemoved ? 1 : 0}=1 OR removed_at IS NULL) ORDER BY created_at DESC,rowid DESC`,
     );
   }, Effect.mapError(itemError));
-  return PtsProjectItemService.of({ promote, unpromote, restore, recordDecision, listItems });
+  return PtsProjectItemService.of({
+    promote,
+    unpromote,
+    unpromoteItem,
+    restore,
+    recordDecision,
+    listItems,
+  });
 });
 export const layer = Layer.effect(PtsProjectItemService, make);

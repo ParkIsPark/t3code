@@ -628,6 +628,7 @@ export const PtsRenewalSnapshot = Schema.Struct({
 });
 export type PtsRenewalSnapshot = typeof PtsRenewalSnapshot.Type;
 export const PtsRenewalWorkflowsStatus = Schema.Struct({
+  installBlockedReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   weeklyInstalled: Schema.Boolean,
   monthlyInstalled: Schema.Boolean,
   workflowsEnabled: Schema.Boolean,

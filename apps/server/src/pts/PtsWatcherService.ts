@@ -64,8 +64,15 @@ const make = Effect.gen(function* () {
       }
     );
   });
+  const ciWatchers = Effect.fn("PtsWatcherService.ciWatchers")(function* () {
+    const bindings = yield* sql<{
+      task_id: string;
+    }>`SELECT task_id FROM pts_watcher_bindings WHERE watcher_id=${Signals.watcherId}`;
+    const bound = new Set(bindings.map((row) => row.task_id));
+    return (yield* tasks.list()).tasks.filter((task) => bound.has(task.id));
+  });
   const getStatus = Effect.fn("PtsWatcherService.getStatus")(function* () {
-    const watchers = (yield* tasks.list()).tasks.filter(Signals.isCiWatcher);
+    const watchers = yield* ciWatchers();
     return {
       ciFailWatchers: watchers.map(
         ({ id, title, projectId, enabled, lastRunStatus, lastRunAt, nextRunAt }) => ({
@@ -92,7 +99,7 @@ const make = Effect.gen(function* () {
       const summary = input.summary?.trim() || input.signalFingerprint?.trim() || "";
       const fingerprint = Signals.fingerprintOf(input.signalFingerprint?.trim() || summary);
       if (input.dryRunNoSignal || !fingerprint) return { ...empty, outcome: "no_signal" } as const;
-      const existing = yield* signals.repeat(projectId, fingerprint);
+      const existing = yield* signals.repeat(projectId, fingerprint, "manual");
       if (existing) return { ...existing, outcome: "deduplicated", tokensUsed: 0 } as const;
       const [row] = yield* sql<{ id: string }>`SELECT lower(hex(randomblob(16))) AS id`;
       const threadId = ThreadId.make("pts-ci:" + row!.id);
@@ -119,11 +126,9 @@ const make = Effect.gen(function* () {
   );
   const ensureCiFailWatcher = Effect.fn("PtsWatcherService.ensureCiFailWatcher")(
     function* (projectId: ProjectId) {
-      const existing = (yield* tasks.list()).tasks.find(
-        (t) => t.projectId === projectId && Signals.isCiWatcher(t),
-      );
+      const existing = (yield* ciWatchers()).find((t) => t.projectId === projectId);
       if (existing) return existing;
-      return (yield* tasks.upsert({
+      const task = (yield* tasks.upsert({
         projectId,
         title: Signals.watcherId,
         enabled: true,
@@ -134,11 +139,15 @@ const make = Effect.gen(function* () {
         interactionMode: "default",
         modelSelection: yield* modelFor(projectId),
         gateScript:
-          'gh run list --limit 1 --json databaseId,conclusion --jq ".[0] | select(.conclusion == \\"failure\\") | .databaseId"',
+          'gh run list --limit 5 --json databaseId,conclusion --jq "first(.[] | select(.conclusion == \\"failure\\") | .databaseId) // error(\\"no failure\\")"',
         prompt:
           "Inspect the latest failed GitHub Actions run for this project and summarize the failure.",
       })).task;
+      yield* sql`INSERT INTO pts_watcher_bindings(task_id,watcher_id,project_id,created_at)
+        VALUES(${task.id},${Signals.watcherId},${task.projectId},${task.createdAt})`;
+      return task;
     },
+    sql.withTransaction,
     (effect, projectId) => signals.withLock(projectId, effect),
     Effect.mapError(watcherError),
   );

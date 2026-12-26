@@ -55,6 +55,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.ptsPatchProjectMeta]: "pts",
   [WS_METHODS.ptsClearWait]: "pts",
   [WS_METHODS.ptsPromote]: "pts",
+  [WS_METHODS.ptsUnpromoteItem]: "pts",
+  [WS_METHODS.ptsGetRenewalSnapshotByRun]: "pts",
   [WS_METHODS.ptsUnpromote]: "pts",
   [WS_METHODS.ptsRestore]: "pts",
   [WS_METHODS.ptsRecordDecision]: "pts",

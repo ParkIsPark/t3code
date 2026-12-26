@@ -446,6 +446,44 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
   ),
 );
 
+it.effect("admits only one simultaneous renewal question when four reviews are waiting", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const open = Effect.fn("test.openReview")(function* (workflow: string) {
+        yield* store.runStarted({
+          runId: workflow,
+          workflow,
+          version: 1,
+          engineTag: workflow + "@1",
+          idempotencyKey: workflow,
+          input: {},
+        });
+        return yield* store.waitOpened({
+          runId: workflow,
+          name: "ask",
+          workflow,
+          key: undefined,
+          token: workflow,
+          schemaJson: "{}",
+          requestJson: '{"kind":"pts-renewal-ab"}',
+          watchJson: null,
+          deadline: null,
+        });
+      });
+      for (const id of ["one", "two", "three", "four"]) yield* open(id);
+      const result = yield* Effect.all([open("pts-weekly-renewal"), open("pts-monthly-retro")], {
+        concurrency: 2,
+      });
+      assert.lengthOf(
+        result.filter((value) => value === "full"),
+        1,
+      );
+      assert.equal((yield* store.counts).needsYou, 5);
+    }),
+  ),
+);
+
 it.effect("tells the milestone hub of each run and question transition once", () =>
   withStore(
     Effect.gen(function* () {

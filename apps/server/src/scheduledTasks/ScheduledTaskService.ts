@@ -930,6 +930,7 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
+            Effect.andThen(sql`DELETE FROM pts_watcher_bindings WHERE task_id = ${id}`),
             Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
           ),
         )
@@ -1518,7 +1519,14 @@ export const layer = Layer.effect(
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
       const watcher =
-        trigger === "scheduled" && Signals.isCiWatcher(task) && task.gateScript !== undefined;
+        trigger === "scheduled" &&
+        (yield* sql`SELECT 1 FROM pts_watcher_bindings
+          WHERE task_id=${task.id} AND watcher_id=${Signals.watcherId}`.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError((cause) =>
+            taskError("Cannot check CI watcher binding.", { taskId: task.id, cause }),
+          ),
+        )).length > 0;
       let persistedWebhook = false;
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
@@ -1638,6 +1646,10 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        if (watcher && active.gateScript === undefined) {
+          yield* rescheduleMissedRun(active, startedAt, "missing CI gate");
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         let fingerprint: string | undefined;
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
@@ -1651,8 +1663,8 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
-          if (Signals.isCiWatcher(active)) {
-            if (!watcher || task.projectId !== active.projectId)
+          if (watcher) {
+            if (task.projectId !== active.projectId)
               return { task: active, threadId: null, dispatchFailed: false };
             fingerprint = Signals.fingerprintOf(gate.stdout.trim().split(/\r?\n/, 1)[0] ?? "");
           }
@@ -1670,7 +1682,7 @@ export const layer = Layer.effect(
           const duplicate =
             fingerprint &&
             (yield* signals
-              .repeat(active.projectId, fingerprint)
+              .repeat(active.projectId, fingerprint, "scheduled")
               .pipe(
                 Effect.mapError((cause) =>
                   taskError("Cannot check CI watcher signal.", { taskId: active.id, cause }),
@@ -1680,7 +1692,7 @@ export const layer = Layer.effect(
             yield* rescheduleMissedRun(
               active,
               DateTime.max(startedAt, yield* localNow),
-              duplicate ? "CI signal already open" : "no CI signal",
+              duplicate ? "CI signal already processed" : "no CI signal",
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
@@ -2074,6 +2086,7 @@ export const layer = Layer.effect(
         const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        AND NOT EXISTS (SELECT 1 FROM pts_projects p WHERE p.project_id=scheduled_tasks.project_id AND p.paused_at IS NOT NULL)
       `.pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -2528,6 +2541,9 @@ export const layer = Layer.effect(
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );
+      if (existingTask && existingTask.projectId !== task.projectId) {
+        yield* sql`UPDATE pts_watcher_bindings SET project_id=${task.projectId} WHERE task_id=${id}`;
+      }
       return (yield* findTask(id, origin)) ?? task;
     });
 

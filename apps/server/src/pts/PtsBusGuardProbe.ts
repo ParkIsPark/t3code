@@ -50,13 +50,8 @@ export const layerQuery = Layer.effect(
 function parse({ code, stdout, stderr, stderrInvalidUtf8, timedOut }: QueryResult): Status {
   if (timedOut) return "unavailable";
   if (Number(code) >>> 0 === WINDOWS_TASK_NOT_FOUND) return "not_installed";
-  if (
-    code === 1 &&
-    stdout.trim().length === 0 &&
-    ((typeof stderr === "string" && TASK_NOT_FOUND_STDERR.test(stderr)) ||
-      stderrInvalidUtf8 === true)
-  ) {
-    return "not_installed";
+  if (code === 1 && !stderrInvalidUtf8 && stdout.trim().length === 0) {
+    if (typeof stderr === "string" && TASK_NOT_FOUND_STDERR.test(stderr)) return "not_installed";
   }
   const xml = stdout.replaceAll("\u0000", "");
   if (code !== 0 || !/<Task\b/i.test(xml) || !/<\/Task>/i.test(xml)) return "unavailable";
@@ -74,7 +69,7 @@ export class PtsBusGuardProbe extends Context.Service<
 const make = Effect.gen(function* () {
   const probe = yield* TaskQuery;
   const windows = yield* HostProcess.isWindows;
-  const read = Effect.fn("PtsBusGuardProbe.read")(function* (name: Task) {
+  const read = Effect.fn("PtsBusGuardProbe.read")(function* (name: Task): Effect.fn.Return<Status> {
     if (!windows) return "unavailable" as const;
     return yield* probe.query(name).pipe(
       Effect.timeout("3 seconds"),

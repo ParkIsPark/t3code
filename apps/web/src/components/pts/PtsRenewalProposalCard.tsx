@@ -7,7 +7,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { Undo2Icon } from "lucide-react";
 import { useState } from "react";
 
-import { ptsUndoRenewalSnapshot, ptsWatchersStatusAtom } from "../../state/pts";
+import { ptsRenewalSnapshotByRunAtom, ptsUndoRenewalSnapshot } from "../../state/pts";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -57,6 +57,18 @@ export function PtsRenewalProposalCard({ proposal }: { readonly proposal: Workfl
         {proposal.evidenceSummary}
       </p>
     </section>
+  );
+}
+
+/** Says why a weekly renewal's Apply choices are off for this device. */
+export function PtsRenewalSettingsNote() {
+  return (
+    <p className="mt-2 text-xs text-muted-foreground">
+      <T>
+        Applying this changes the swarm settings, which this connection may not do. You can still
+        defer it.
+      </T>
+    </p>
   );
 }
 
@@ -115,17 +127,15 @@ export function PtsRenewalUndo(props: {
 export function PtsRenewalRunUndo(props: {
   readonly environmentId: EnvironmentId;
   readonly run: WorkflowRun | null;
-  readonly undoSnapshotId?: string | undefined;
 }) {
-  const { environmentId, run, undoSnapshotId } = props;
-  const renewal =
-    undoSnapshotId !== undefined || (run !== null && RENEWAL_WORKFLOWS.has(run.workflow));
-  // Only a renewal run reads this, so other workflows' readers never poll it.
-  const { data } = useEnvironmentQuery(renewal ? ptsWatchersStatusAtom(environmentId) : null);
-  const snapshot = data?.renewalWorkflows.recentSnapshots.find(
-    (candidate) => candidate.runId === run?.runId || candidate.id === undoSnapshotId,
+  const { environmentId, run } = props;
+  // Applying is a renewal's last step and this is not read again on its own, so reading it before
+  // the run ends would keep "nothing applied".
+  const applied = run !== null && run.endedAt !== null && RENEWAL_WORKFLOWS.has(run.workflow);
+  const { data: snapshot } = useEnvironmentQuery(
+    applied ? ptsRenewalSnapshotByRunAtom(environmentId, run.runId) : null,
   );
-  if (snapshot === undefined) return null;
+  if (snapshot === null) return null;
   return (
     <div className="mb-2 flex min-w-0 items-center gap-2 text-xs">
       <span className="min-w-0 truncate text-muted-foreground" dir="auto">

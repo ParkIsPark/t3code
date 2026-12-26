@@ -61,6 +61,7 @@ function linkedSource(sender: OrchestrationV2LinkedSender): MessageSource {
 interface Direction {
   sourceProjectId: ProjectId;
   targetProjectId: ProjectId;
+  linkedTargetThreadId?: ThreadId;
   createdBy: "agent" | "user";
 }
 interface Project {
@@ -124,7 +125,12 @@ const make = Effect.gen(function* () {
     WHERE t.deleted_at IS NULL AND m.role='user' AND m.message_id NOT LIKE ${THREAD_MOVE_MESSAGE_ID_PATTERN} AND ${sourceId}<>t.project_id`;
   const checkCrossProjectSendAllowed = Effect.fn(
     "PtsProjectChatService.checkCrossProjectSendAllowed",
-  )(function* ({ sourceProjectId: a, targetProjectId: b, createdBy }: Direction) {
+  )(function* ({
+    sourceProjectId: a,
+    targetProjectId: b,
+    linkedTargetThreadId,
+    createdBy,
+  }: Direction) {
     if (a === b) return;
     yield* checkTarget(b);
     if (createdBy === "user") return;
@@ -141,6 +147,20 @@ const make = Effect.gen(function* () {
         FROM pts_cross_project_messages
         WHERE target_project_id=${a} AND source_project_id=${b} AND target_thread_id=${a}
           AND target_project_id LIKE 'linked:%' AND message_id NOT LIKE ${THREAD_MOVE_MESSAGE_ID_PATTERN}
+        ${
+          linkedTargetThreadId
+            ? sql`UNION ALL
+          SELECT ${b},NULL,m.created_at,m.rowid
+          FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id=${linkedTargetThreadId} AND m.role='user'
+            AND json_extract(m.payload_json,'$.createdBy')='user'
+            AND json_extract(m.payload_json,'$.senderThreadId') IS NULL
+            AND json_extract(m.payload_json,'$.linkedSender') IS NULL
+            AND m.message_id NOT LIKE ${THREAD_MOVE_MESSAGE_ID_PATTERN}
+            AND NOT EXISTS(SELECT 1 FROM pts_cross_project_messages c
+              WHERE c.target_thread_id=m.thread_id AND c.message_id=m.message_id)`
+            : sql``
+        }
       ), pair AS (
         SELECT src,provider,row_number() OVER (ORDER BY at,ordinal) AS n FROM messages
       ), recent AS (
@@ -161,6 +181,7 @@ const make = Effect.gen(function* () {
       targetThreadId: ThreadId;
       messageId: MessageId;
       createdBy: "agent" | "user";
+      sentAt?: string;
       message: string;
     }) {
       const { source, targetProjectId, targetThreadId, messageId, createdBy, message } = input;
@@ -168,7 +189,7 @@ const make = Effect.gen(function* () {
       const agent = createdBy === "agent";
       const model = agent ? source.modelSelection.model : null;
       const instance = agent ? source.modelSelection.instanceId : null;
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const now = input.sentAt ?? DateTime.formatIso(yield* DateTime.now);
       yield* sql`INSERT OR IGNORE INTO pts_cross_project_messages
       (id,target_project_id,target_thread_id,message_id,source_project_id,source_project_title,source_thread_id,
        source_thread_title,sender_provider_instance_id,sender_model,sender_label,body_preview,created_at)
@@ -182,6 +203,7 @@ const make = Effect.gen(function* () {
   const recordLinkedOutbound = Effect.fn("PtsProjectChatService.recordLinkedOutbound")(
     function* (input: {
       localThreadId: ThreadId;
+      sentAt: string;
       environmentId: EnvironmentId;
       targetThreadId: ThreadId;
       messageId: MessageId;
@@ -198,6 +220,7 @@ const make = Effect.gen(function* () {
           source,
           targetProjectId,
           targetThreadId: ThreadId.make(key),
+          sentAt: input.sentAt,
           messageId: input.messageId,
           message: input.message,
           createdBy: "agent",
@@ -231,6 +254,7 @@ const make = Effect.gen(function* () {
           yield* checkCrossProjectSendAllowed({
             sourceProjectId: source.projectId,
             targetProjectId,
+            ...(input.linkedSender ? { linkedTargetThreadId: input.targetThreadId } : {}),
             createdBy: "agent",
           });
         else yield* checkTarget(targetProjectId);
