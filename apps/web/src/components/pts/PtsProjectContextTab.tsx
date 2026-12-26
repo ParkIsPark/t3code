@@ -3,7 +3,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { PtsPinnedFile } from "@t3tools/contracts/pts";
 import { T, useGT } from "gt-react";
 import { FileIcon, FileTextIcon, FolderIcon, PlusIcon, XIcon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { usePtsUiStore } from "../../ptsUiStore";
 import { useProject } from "../../state/entities";
@@ -13,12 +13,10 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Textarea } from "../ui/textarea";
 import { PtsArtifactForm } from "./PtsArtifactForm";
 import { PtsPanelNote, PtsPanelSection } from "./PtsPanelSection";
+import { PtsSavedText } from "./PtsSavedText";
 import { usePtsProjectMetaEdits } from "./usePtsActions";
-
-const AUTOSAVE_DELAY_MS = 1_000;
 
 export function PtsProjectContextTab(props: {
   readonly environmentId: EnvironmentId;
@@ -98,28 +96,32 @@ export function PtsProjectContextTab(props: {
           />
         ) : null}
         <PtsPanelSection title={<T>Instructions</T>}>
-          <SavedText
-            key={`instructions:${projectId}`}
-            saved={meta.instructions}
-            label={gt`Instructions`}
-            placeholder={gt`What every thread in this project should follow`}
-            rows={5}
-            maxLength={32_768}
-            readOnly={!canEdit}
-            onSave={(instructions) => patch({ instructions })}
-          />
+          <div className="px-3 pb-1">
+            <PtsSavedText
+              key={`instructions:${projectId}`}
+              saved={meta.instructions}
+              label={gt`Instructions`}
+              placeholder={gt`What every thread in this project should follow`}
+              rows={5}
+              maxLength={32_768}
+              readOnly={!canEdit}
+              onSave={(instructions) => patch({ instructions })}
+            />
+          </div>
         </PtsPanelSection>
         <PtsPanelSection title={<T>Initial goal</T>}>
-          <SavedText
-            key={`goal:${projectId}`}
-            saved={meta.initialGoal}
-            label={gt`Initial goal`}
-            placeholder={gt`What this project set out to do`}
-            rows={2}
-            maxLength={8_000}
-            readOnly={!canEdit}
-            onSave={(initialGoal) => patch({ initialGoal })}
-          />
+          <div className="px-3 pb-1">
+            <PtsSavedText
+              key={`goal:${projectId}`}
+              saved={meta.initialGoal}
+              label={gt`Initial goal`}
+              placeholder={gt`What this project set out to do`}
+              rows={2}
+              maxLength={8_000}
+              readOnly={!canEdit}
+              onSave={(initialGoal) => patch({ initialGoal })}
+            />
+          </div>
         </PtsPanelSection>
         <PtsPanelSection title={<T>Pinned files</T>}>
           {meta.pinnedFiles.length === 0 ? (
@@ -250,64 +252,6 @@ function ContextRow(props: {
         </span>
       ) : null}
     </li>
-  );
-}
-
-function SavedText(props: {
-  readonly saved: string;
-  readonly label: string;
-  readonly placeholder: string;
-  readonly rows: number;
-  readonly maxLength: number;
-  readonly readOnly: boolean;
-  readonly onSave: (text: string) => Promise<boolean>;
-}) {
-  // Only an unsaved edit is held here, so a change from another device still shows.
-  const [draft, setDraft] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const saving = useRef<string | null>(null);
-  const queued = useRef<string | null>(null);
-  // Never skips text equal to `props.saved`: a save still on its way may be about to replace that.
-  const save = async (text: string) => {
-    clearTimeout(timer.current);
-    if (saving.current !== null) {
-      queued.current = text === saving.current ? null : text;
-      return;
-    }
-    let next: string | null = text;
-    while (next !== null) {
-      const sent: string = next;
-      saving.current = sent;
-      const saved = await props.onSave(sent);
-      saving.current = null;
-      next = queued.current;
-      queued.current = null;
-      if (saved && next === null) setDraft((current) => (current === sent ? null : current));
-    }
-  };
-  return (
-    <div className="px-3 pb-1">
-      <Textarea
-        size="sm"
-        rows={props.rows}
-        dir="auto"
-        value={draft ?? props.saved}
-        readOnly={props.readOnly}
-        maxLength={props.maxLength}
-        aria-label={props.label}
-        placeholder={props.placeholder}
-        onChange={(event) => {
-          const text = event.currentTarget.value;
-          setDraft(text);
-          clearTimeout(timer.current);
-          // Runs on past an unmount, so closing the tab mid-sentence keeps the edit.
-          timer.current = setTimeout(() => void save(text), AUTOSAVE_DELAY_MS);
-        }}
-        onBlur={() => {
-          if (draft !== null) void save(draft);
-        }}
-      />
-    </div>
   );
 }
 

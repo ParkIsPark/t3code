@@ -265,6 +265,7 @@ import {
 import {
   CommandPaletteSubmitButton,
   NewProjectPublishHostPicker,
+  NewProjectGoalInput,
   NewProjectSummary,
   RemoteRepositorySummary,
   remoteProjectSourceIcon,
@@ -693,6 +694,7 @@ function OpenCommandPaletteDialog(props: {
   const [newProjectPublishes, setNewProjectPublishes] = useState(false);
   const [newProjectPublishKind, setNewProjectPublishKind] =
     useState<SourceControlProviderKind | null>(null);
+  const [newProjectGoal, setNewProjectGoal] = useState("");
   const [isCreatingNewProject, setIsCreatingNewProject] = useState(false);
   // State lags a render behind, so a repeated Enter could start a second create.
   const newProjectSubmittingRef = useRef(false);
@@ -1341,6 +1343,7 @@ function OpenCommandPaletteDialog(props: {
     setNewProjectFlow({ environmentId, sourcesEnvironmentId });
     setNewProjectPublishes(false);
     setNewProjectPublishKind(null);
+    setNewProjectGoal("");
     pushPaletteView({
       addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
       groups: [],
@@ -2657,6 +2660,7 @@ function OpenCommandPaletteDialog(props: {
           environmentId: newProjectFlow.environmentId,
           name: newProjectName,
           publishTo: newProjectPublishes ? newProjectPublishTarget : null,
+          initialGoal: newProjectGoal,
         },
         (projectRef, project) => openSyncedProject(projectRef, project, projectOpen),
       ),
@@ -2664,7 +2668,10 @@ function OpenCommandPaletteDialog(props: {
     newProjectSubmittingRef.current = false;
     setIsCreatingNewProject(false);
     if (created._tag === "Failure") throw squashAtomCommandFailure(created);
-    if (created.value) closeProjectView();
+    if (created.value) {
+      setNewProjectGoal("");
+      closeProjectView();
+    }
   }
 
   function getDefaultCloneDestination(
@@ -3764,12 +3771,20 @@ function OpenCommandPaletteDialog(props: {
       value={query}
     >
       {newProjectPathPreview !== null ? (
-        <NewProjectSummary
-          name={newProjectName}
-          pathPreview={newProjectPathPreview}
-          projectsRoot={newProjectsRoot}
-          environmentLabel={newProjectEnvironmentLabel}
-        />
+        <>
+          <NewProjectSummary
+            name={newProjectName}
+            pathPreview={newProjectPathPreview}
+            projectsRoot={newProjectsRoot}
+            environmentLabel={newProjectEnvironmentLabel}
+          />
+          <NewProjectGoalInput
+            value={newProjectGoal}
+            readOnly={isCreatingNewProject}
+            onValueChange={setNewProjectGoal}
+            onSubmit={() => void submitNewProject()}
+          />
+        </>
       ) : null}
       {addProjectCloneFlow?.step === "confirm" ? (
         <RemoteRepositorySummary

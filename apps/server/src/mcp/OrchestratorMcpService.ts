@@ -1,3 +1,4 @@
+import { PtsProjectChatService } from "../pts/PtsProjectChatService.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
@@ -1699,6 +1700,7 @@ const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
+  const ptsChat = Option.getOrUndefined(yield* Effect.serviceOption(PtsProjectChatService));
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
@@ -4478,68 +4480,104 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+      const dispatch = Effect.gen(function* () {
+        const result = yield* threadManagement
+          .sendToThread({
+            projectId: target.thread.projectId,
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: "thread-send",
+            }),
+            threadId: input.threadId,
+            ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+            // A linked environment's agent has no thread here; the link names it.
+            ...(parent === undefined && scope.client?.senderThread !== undefined
+              ? { linkedSender: scope.client.senderThread }
+              : {}),
+            messageId,
+            text: input.message,
+            attachments: [],
+            mode,
+            ...(input.freshContext ? { freshContext: true } : {}),
+            ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              isThreadManagementError(error)
+                ? threadManagementFailure(error)
+                : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                    error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                  ? failure("thread_not_sendable", error.message)
+                  : failure(
+                      "orchestration_error",
+                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
+            ),
+          );
+        // The key alone names the send, so a replay under it would drop a different message unseen.
+        // Compare with what the first send stored, not the message a user may since have edited;
+        // with its events pruned, the replay stands.
+        const sent = result.dispatch.storedEvents.find(
+          ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+        )?.event;
+        if (
+          result.dispatch.replayed === true &&
+          sent?.type === "message.updated" &&
+          sent.payload.text !== input.message
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
+          );
+        }
+        return {
           threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-          // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
+          link: threadLinkFor(scope, input.threadId, target.thread.title),
           messageId,
-          text: input.message,
-          attachments: [],
-          mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
+          runId: result.run.id,
+          ...(result.run.delegatedTaskId === undefined
+            ? {}
+            : { taskId: result.run.delegatedTaskId }),
+          status: result.run.status,
+          delivery: result.delivery,
+          ...(result.read === undefined ? {} : { read: result.read }),
+        } satisfies OrchestratorMcpThreadSendResult;
+      });
+      if (!parent || parent.thread.projectId === target.thread.projectId || !ptsChat)
+        return yield* dispatch;
+      const source = parent.thread;
+      const targetProjectId = target.thread.projectId;
+      return yield* ptsChat
+        .withPair(
+          source.projectId,
+          targetProjectId,
+          Effect.gen(function* () {
+            yield* ptsChat.checkCrossProjectSendAllowed({
+              sourceProjectId: source.projectId,
+              targetProjectId,
+              createdBy: "agent",
+              messageId,
+            });
+            const result = yield* dispatch;
+            yield* ptsChat.recordCrossProjectMessage({
+              source,
+              targetProjectId,
+              targetThreadId: input.threadId,
+              messageId,
+              createdBy: "agent",
+              message: input.message,
+            });
+            return result;
+          }),
+        )
         .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
-          ),
+          Effect.catchTags({
+            PtsError: (error) => Effect.fail(failure("invalid_request", error.message)),
+          }),
         );
-      // The key alone names the send, so a replay under it would drop a different message unseen.
-      // Compare with what the first send stored, not the message a user may since have edited;
-      // with its events pruned, the replay stands.
-      const sent = result.dispatch.storedEvents.find(
-        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
-      )?.event;
-      if (
-        result.dispatch.replayed === true &&
-        sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
-      ) {
-        return yield* failure(
-          "invalid_request",
-          `clientRequestId ${input.clientRequestId} was already used for a different message, so this message was not sent. Use a new clientRequestId.`,
-        );
-      }
-      return {
-        threadId: input.threadId,
-        link: threadLinkFor(scope, input.threadId, target.thread.title),
-        messageId,
-        runId: result.run.id,
-        ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
-        status: result.run.status,
-        delivery: result.delivery,
-        ...(result.read === undefined ? {} : { read: result.read }),
-      } satisfies OrchestratorMcpThreadSendResult;
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);

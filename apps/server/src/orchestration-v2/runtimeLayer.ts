@@ -1,3 +1,4 @@
+import * as ProjectPolicy from "../pts/ProjectRuntimePolicy.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -327,6 +328,7 @@ const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
+  Layer.provide(ProjectPolicy.layer),
   Layer.provide(
     Layer.mergeAll(
       layerThreadLaunchProvided,
@@ -458,6 +460,7 @@ export const layerProduction = Layer.mergeAll(
   layerFeedbackStoreProvided,
   GuestShareService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
   UsageLimitRecoveryWorker.layer.pipe(
+    Layer.provide(ProjectPolicy.layer),
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
   ),
   layerAgentSessionScannerProvided,

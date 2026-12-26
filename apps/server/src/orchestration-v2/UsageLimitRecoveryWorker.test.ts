@@ -1,3 +1,6 @@
+import * as ProjectPolicy from "../pts/ProjectRuntimePolicy.ts";
+import * as ProjectMeta from "../pts/PtsProjectMetaService.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -80,6 +83,8 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
 
     const workerDeps = Layer.mergeAll(
       baseRuntime,
+      databaseLayer,
+      ProjectMeta.layer.pipe(Layer.provideMerge(ProjectPolicy.layer), Layer.provide(databaseLayer)),
       observedProjectionStore,
       Scheduler.layer,
       ServerSettings.layerTest(settings),
@@ -166,6 +171,16 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
       yield* TestClock.adjust("5 seconds");
       // A streaming item does not wake the worker; the failed run does on the 95s tick.
       assert.equal(yield* Queue.take(queries), 95_000);
+      const sql = yield* SqlClient.SqlClient;
+      const meta = yield* ProjectMeta.PtsProjectMetaService;
+      yield* sql`INSERT OR IGNORE INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES(${thread.projectId},'Limits','limits','[]','now','now')`;
+      yield* meta.patch({ projectId: thread.projectId, pausedAt: "paused" });
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(yield* Queue.takeAll(queries), [100_000]);
+      yield* meta.patch({ projectId: thread.projectId, options: { autoResumeOnLimitReset: true } });
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(yield* Queue.takeAll(queries), [105_000]);
     }).pipe(Effect.provide(workerDeps));
   }),
 );

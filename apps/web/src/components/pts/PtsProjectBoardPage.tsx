@@ -9,7 +9,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PtsPinnedArtifact } from "@t3tools/contracts/pts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ChevronLeftIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
@@ -20,21 +20,29 @@ import { textDirection } from "~/textDirection";
 import { usePtsUiStore } from "../../ptsUiStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useProjects } from "../../state/entities";
-import { ptsProjectItemsAtom, ptsProjectMetaAtom, ptsProjectSwarmsAtom } from "../../state/pts";
+import {
+  ptsCrossProjectMessagesAtom,
+  ptsProjectItemsAtom,
+  ptsProjectMetaAtom,
+  ptsProjectSwarmsAtom,
+} from "../../state/pts";
 import { useEnvironmentQueryData } from "../../state/query";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
 import { RelativeTime } from "../RelativeTime";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { holdFocus } from "./holdFocus";
+import { CrossProjectSenderIcon } from "./PtsCrossProjectMessageRow";
 import { PtsPanelNote, PtsPanelSection } from "./PtsPanelSection";
 import { activeSwarmCount } from "./ptsPresentation";
 import { SwarmSummaryLine } from "./PtsProjectBoardTab";
 import { TaskProgress } from "./PtsProjectCustomViewTab";
 import { PtsProjectItems } from "./PtsProjectItems";
+import { PtsProjectSettingsButton } from "./PtsProjectSettingsButton";
 import { PtsSwarmPanel } from "./PtsSwarmPanel";
 import { PtsTranslatorBar } from "./PtsTranslatorBar";
 import { usePtsProjectMetaEdits } from "./usePtsActions";
@@ -72,7 +80,28 @@ export function PtsProjectBoardPage() {
                 ? gt`Project swarm board`
                 : gt`${{ project: project.title }} swarm board`}
             </h1>
-            {project === undefined ? null : <BoardTelemetry project={project} />}
+            {project === undefined ? null : (
+              <>
+                <BoardTelemetry project={project} />
+                <PtsProjectSettingsButton
+                  key={scopedProjectKey(scopeProjectRef(project.environmentId, project.id))}
+                  environmentId={project.environmentId}
+                  projectId={project.id}
+                  viewedThreadId={returnThreadId}
+                  onFollowCoordinator={(threadId) =>
+                    void navigate({
+                      to: "/project-board",
+                      search: {
+                        projectId: project.id,
+                        environmentId: project.environmentId,
+                        returnThreadId: threadId,
+                      },
+                      replace: true,
+                    })
+                  }
+                />
+              </>
+            )}
           </div>
         </WorkspacePageHeader>
         {project === undefined ? (
@@ -366,11 +395,77 @@ function ProjectSummary({ project }: { readonly project: EnvironmentProject }) {
         )}
       </PtsPanelSection>
       <PtsPanelSection title={<T>Recent cross-project chat</T>}>
-        <PtsPanelNote>
-          <T>Messages between projects will appear here in a later update.</T>
-        </PtsPanelNote>
+        <CrossProjectChat project={project} />
       </PtsPanelSection>
     </>
+  );
+}
+
+function CrossProjectChat({ project }: { readonly project: EnvironmentProject }) {
+  const { environmentId } = project;
+  const gt = useGT();
+  const navigate = useNavigate();
+  const messages = useEnvironmentQueryData(ptsCrossProjectMessagesAtom(environmentId, project.id));
+  if (messages === null) return null;
+  if (messages.length === 0) {
+    return (
+      <PtsPanelNote>
+        <T>No cross-project messages yet.</T>
+      </PtsPanelNote>
+    );
+  }
+  const openThread = (threadId: ThreadId) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+    });
+  return (
+    <ul className="m-0 list-none p-0">
+      {messages.map((message) => (
+        <li key={message.id} className="group/chat flex items-start hover:bg-accent/50">
+          <button
+            type="button"
+            onClick={() => openThread(message.targetThreadId)}
+            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pl-3 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <span className="flex h-4 shrink-0 items-center">
+              <CrossProjectSenderIcon
+                environmentId={environmentId}
+                instanceId={message.senderProviderInstanceId}
+              />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-2">
+                <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+                  <bdi>{message.sourceProjectTitle}</bdi> → <bdi>{project.title}</bdi>
+                </span>
+                <span className="shrink-0 text-2xs text-muted-foreground">
+                  <RelativeTime timestamp={message.createdAt} />
+                </span>
+              </span>
+              <span className="block truncate text-2xs text-muted-foreground" dir="auto">
+                {message.bodyPreview}
+              </span>
+            </span>
+          </button>
+          <span className="flex shrink-0 py-1 pr-2 pl-1 opacity-0 group-hover/chat:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  variant="ghost-muted"
+                  size="icon-micro"
+                  aria-label={gt`Open the thread it came from`}
+                  onClick={() => openThread(message.sourceThreadId)}
+                >
+                  <CornerUpLeftIcon />
+                </Button>
+              }
+              label={<T>Open the thread it came from</T>}
+            />
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

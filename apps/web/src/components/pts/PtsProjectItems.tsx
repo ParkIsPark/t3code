@@ -95,7 +95,7 @@ export function PtsProjectItems(props: {
   );
 }
 
-function RecordDecision(props: {
+export function RecordDecision(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly onClose: () => void;

@@ -1,5 +1,11 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PtsError, PtsProjectMeta, type PtsPatchProjectMeta } from "@t3tools/contracts/pts";
+import * as Policy from "./ProjectRuntimePolicy.ts";
+import {
+  PtsProjectOptions,
+  PtsError,
+  PtsProjectMeta,
+  type PtsPatchProjectMeta,
+} from "@t3tools/contracts/pts";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { listMarkdownTasks } from "@t3tools/shared/markdownTaskItems";
 import * as Context from "effect/Context";
@@ -17,6 +23,7 @@ export class PtsProjectMetaService extends Context.Service<
   }
 >()("t3/pts/PtsProjectMetaService") {}
 
+const encodeOptions = Schema.encodeEffect(Schema.fromJsonString(PtsProjectOptions));
 const files = Schema.fromJsonString(PtsProjectMeta.fields.pinnedFiles);
 const artifacts = Schema.fromJsonString(PtsProjectMeta.fields.pinnedArtifacts);
 const decodeFiles = Schema.decodeEffect(files);
@@ -31,16 +38,18 @@ const metaError = (cause: unknown) =>
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notify = yield* Policy.NotifyPtsProjectPolicyChanged;
   const get = Effect.fn("PtsProjectMetaService.get")(function* (projectId: ProjectId) {
     const [row] = yield* sql<{
       coordinatorThreadId: ThreadId | null;
       instructions: string;
       initialGoal: string;
+      options: string;
       pinnedFiles: string;
       pinnedArtifacts: string;
       pausedAt: string | null;
     }>`SELECT t.thread_id AS coordinatorThreadId, p.instructions, p.initial_goal AS initialGoal,
-        p.pinned_files_json AS pinnedFiles, p.pinned_artifacts_json AS pinnedArtifacts, p.paused_at AS pausedAt
+        p.options_json AS options,p.pinned_files_json AS pinnedFiles, p.pinned_artifacts_json AS pinnedArtifacts, p.paused_at AS pausedAt
       FROM pts_projects p LEFT JOIN orchestration_v2_projection_threads t
         ON t.thread_id=p.coordinator_thread_id AND t.project_id=p.project_id
         AND t.deleted_at IS NULL AND t.archived_at IS NULL
@@ -51,6 +60,7 @@ const make = Effect.gen(function* () {
       );
     return {
       projectId,
+      options: row ? yield* Policy.readOptions(row.options) : Policy.defaultOptions,
       coordinatorThreadId: row?.coordinatorThreadId ?? null,
       instructions: row?.instructions ?? "",
       initialGoal: row?.initialGoal ?? "",
@@ -95,8 +105,16 @@ const make = Effect.gen(function* () {
         removePinnedArtifactId ||
         updatePinnedArtifactContent ||
         togglePinnedArtifactTask;
-      if (editFiles || editArtifacts) {
+      let optionsJson: string | undefined;
+      if (editFiles || editArtifacts || input.options) {
         const current = yield* get(projectId);
+        if (input.options) {
+          optionsJson = yield* encodeOptions({
+            ...current.options,
+            ...input.options,
+            notifications: { ...current.options.notifications, ...input.options.notifications },
+          });
+        }
         if (editFiles) {
           const byPath = new Map(
             (pinnedFiles ?? current.pinnedFiles).map((file) => [file.path, file]),
@@ -144,6 +162,7 @@ const make = Effect.gen(function* () {
       if (pinnedArtifacts && pinnedArtifacts.length > 50)
         return yield* new PtsError({ message: "A project can pin at most 50 artifacts." });
       const updates = {
+        ...(optionsJson === undefined ? {} : { options_json: optionsJson }),
         ...(coordinatorThreadId === undefined
           ? {}
           : { coordinator_thread_id: coordinatorThreadId }),
@@ -163,6 +182,10 @@ const make = Effect.gen(function* () {
       return yield* get(projectId);
     },
     sql.withTransaction,
+    (effect, input) =>
+      input.pausedAt !== undefined || input.options?.autoResumeOnLimitReset !== undefined
+        ? Effect.tap(effect, () => notify)
+        : effect,
     Effect.mapError(metaError),
   );
   return PtsProjectMetaService.of({ get, patch });

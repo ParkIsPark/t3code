@@ -1,3 +1,5 @@
+import { PtsProjectChatService } from "./PtsProjectChatService.ts";
+import { defaultOptions } from "./ProjectRuntimePolicy.ts";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
@@ -350,6 +352,174 @@ it.effect(
     }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect(
+  "routes project messages, enforces target policy and resets the pair limit on user replies",
+  () =>
+    Effect.gen(function* () {
+      const { lead, orchestrator } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      const meta = yield* PtsProjectMetaService;
+      const chat = yield* PtsProjectChatService;
+      const other = ProjectId.make("project:other");
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES(${other},'Other','other','[]','now','now')`;
+      yield* sql`INSERT INTO pts_projects(project_id,options_json) VALUES(${other},'{')`;
+      assert.deepEqual((yield* meta.get(other)).options, defaultOptions);
+      yield* meta.patch({
+        projectId: other,
+        options: {
+          coordinatorModel: modelSelection,
+          notifications: { threads: "off" },
+          allowCrossProjectChat: false,
+        },
+      });
+      const send = (key: string) =>
+        chat.sendToProject({
+          caller: lead,
+          targetProjectName: "Other",
+          message: "Check project",
+          clientRequestId: key,
+          mode: "queue",
+        });
+      assert.equal(
+        (yield* Effect.flip(send("a"))).message,
+        "Target project has cross-project chat disabled.",
+      );
+      const paused = yield* meta.patch({
+        projectId: other,
+        pausedAt: "now",
+        options: { notifications: { project: "mentions" }, allowCrossProjectChat: true },
+      });
+      assert.deepEqual(paused.options.notifications, {
+        threads: "off",
+        coordinator: "all",
+        project: "mentions",
+      });
+      assert.equal((yield* Effect.flip(send("a"))).message, "Target project is paused.");
+      yield* meta.patch({ projectId: other, pausedAt: null });
+      const toolkit = yield* PtsToolkit.pipe(
+        Effect.provide(McpToolAccess.HandlersLayer.layer(Handlers.layer)),
+      );
+      const response = yield* toolkit
+        .handle("pts_project_send", {
+          targetProjectName: "Other",
+          message: "Check project",
+          mode: "queue",
+          clientRequestId: "a",
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext, {
+            environmentId: EnvironmentId.make("local"),
+            requestNamespace: "test",
+            thread: {
+              threadId: lead.id,
+              providerInstanceId: instanceId,
+              providerSessionId: "test",
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 0,
+          }),
+        );
+      const sent = yield* send("a");
+      assert.deepInclude(response.at(-1)?.result, {
+        threadId: sent.threadId,
+        messageId: sent.messageId,
+      });
+      assert.equal((yield* meta.get(other)).coordinatorThreadId, sent.threadId);
+
+      const messages = yield* chat.listCrossProjectMessages({
+        projectId: other,
+        targetThreadId: sent.threadId,
+      });
+      assert.lengthOf(messages, 1);
+      assert.deepInclude(messages[0]!, {
+        sourceProjectId: projectId,
+        sourceThreadId: parentThreadId,
+        sourceProjectTitle: "Board",
+        bodyPreview: "Check project",
+        senderModel: modelSelection.model,
+      });
+      const remote = (yield* orchestrator.getThreadShell(sent.threadId))!;
+      yield* meta.patch({ projectId, coordinatorThreadId: parentThreadId });
+      yield* (yield* PtsSettingsService).patch({ pingPongLimit: 2 });
+      const back = (key: string) =>
+        chat.sendToProject({
+          caller: remote,
+          targetProjectId: projectId,
+          message: "Reply",
+          mode: "queue",
+          clientRequestId: key,
+        });
+      yield* Effect.flip(back("denied"));
+      const local = ThreadId.make("local-coordinator");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-local-coordinator"),
+        threadId: local,
+        projectId,
+        title: "Local",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* meta.patch({ projectId, coordinatorThreadId: local });
+      yield* back("b");
+      yield* send("c");
+      yield* back("d");
+      assert.include((yield* Effect.flip(send("e"))).message, "ping-pong");
+      yield* chat.sendUserCrossProjectReply({
+        sourceProjectId: projectId,
+        sourceThreadId: parentThreadId,
+        targetProjectId: other,
+        message: "Please continue",
+      });
+      assert.equal(
+        (yield* chat.listCrossProjectMessages({ projectId: other, limit: 1 }))[0]?.senderLabel,
+        "User",
+      );
+      yield* send("e");
+      const restarted = yield* chat.restartCoordinator({ projectId: other });
+      assert.notEqual(restarted.coordinatorThreadId, sent.threadId);
+      assert.equal(restarted.meta.coordinatorThreadId, restarted.coordinatorThreadId);
+      assert.equal((yield* send("f")).threadId, restarted.coordinatorThreadId);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("counts the last seven days of turn tokens with snapshot fallback", () =>
+  Effect.gen(function* () {
+    const { spawn } = yield* setup;
+    const chat = yield* PtsProjectChatService;
+    const sql = yield* SqlClient.SqlClient;
+    const foreign = yield* spawn("foreign");
+    yield* sql`UPDATE orchestration_v2_projection_threads SET project_id='other' WHERE thread_id=${foreign.id}`;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_turns(provider_turn_id,thread_id,provider_thread_id,node_id,ordinal,status,completed_at,payload_json) VALUES
+  ('one',${parentThreadId},'pt','n',1,'completed',${now},'{"turnTokenUsage":{"inputTokens":10,"outputTokens":5},"tokenUsage":{"usedTokens":999}}'),
+  ('two',${parentThreadId},'pt','n',2,'completed',datetime(${now},'-8 days'),'{"tokenUsage":{"usedTokens":100}}'),
+  ('three',${foreign.id},'pt','n',3,'completed',${now},'{"tokenUsage":{"usedTokens":5}}')`;
+    assert.deepEqual(yield* chat.getProjectUsage(ProjectId.make("empty")), {
+      projectWeeklyTokens: 0,
+      totalWeeklyTokens: 20,
+      weeklySharePercent: 0,
+      topThreads: [],
+    });
+    const usage = yield* chat.getProjectUsage(projectId);
+    assert.equal(usage.projectWeeklyTokens, 15);
+    assert.equal(usage.totalWeeklyTokens, 20);
+    assert.equal(usage.weeklySharePercent, 75);
+    assert.deepEqual(
+      usage.topThreads.map((t) => t.threadId),
+      [parentThreadId],
+    );
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("patches only requested project metadata and validates the project and coordinator", () =>
   Effect.gen(function* () {
     yield* setup;
@@ -358,6 +528,7 @@ it.effect("patches only requested project metadata and validates the project and
     assert.deepEqual(yield* meta.get(projectId), {
       projectId,
       coordinatorThreadId: null,
+      options: defaultOptions,
       instructions: "",
       initialGoal: "",
       pinnedFiles: [],
@@ -386,7 +557,7 @@ it.effect("patches only requested project metadata and validates the project and
         },
       ],
     };
-    assert.deepEqual(yield* meta.patch(input), input);
+    assert.deepEqual(yield* meta.patch(input), { ...input, options: defaultOptions });
     for (const column of ["archived_at", "deleted_at", "project_id"]) {
       yield* sql`UPDATE orchestration_v2_projection_threads SET ${sql(column)}=${other} WHERE thread_id=${parentThreadId}`;
       assert.isNull((yield* meta.get(projectId)).coordinatorThreadId);
@@ -400,7 +571,7 @@ it.effect("patches only requested project metadata and validates the project and
       coordinatorThreadId: null,
       instructions: "Updated",
     };
-    assert.deepEqual(yield* meta.patch(update), { ...input, ...update });
+    assert.deepEqual(yield* meta.patch(update), { ...input, ...update, options: defaultOptions });
     assert.deepEqual(yield* sql`SELECT options_json FROM pts_projects`, [
       { options_json: '{"keep":1}' },
     ]);
@@ -408,6 +579,7 @@ it.effect("patches only requested project metadata and validates the project and
     assert.deepEqual(yield* meta.get(projectId), {
       ...input,
       ...update,
+      options: defaultOptions,
       pinnedFiles: [],
       pinnedArtifacts: [],
     });

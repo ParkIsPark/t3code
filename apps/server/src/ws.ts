@@ -340,6 +340,7 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as PtsBoard from "./pts/PtsBoardService.ts";
 import * as PtsItems from "./pts/PtsProjectItemService.ts";
+import { PtsProjectChatService } from "./pts/PtsProjectChatService.ts";
 import * as PtsMeta from "./pts/PtsProjectMetaService.ts";
 import * as PtsTranslation from "./pts/PtsPostTranslator.ts";
 import * as PtsSettings from "./pts/PtsSettingsService.ts";
@@ -3508,6 +3509,7 @@ const layerWsRpc = (
         const issues = yield* IssueService.IssueService;
         const ptsBoard = yield* PtsBoard.PtsBoardService;
         const ptsItems = yield* PtsItems.PtsProjectItemService;
+        const ptsChat = yield* PtsProjectChatService;
         const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
         const ptsSettings = yield* PtsSettings.PtsSettingsService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -3753,6 +3755,12 @@ const layerWsRpc = (
           [WS_METHODS.issuesComments]: (input) => issues.comments(input),
           [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
           [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
+          [WS_METHODS.ptsListCrossProjectMessages]: (input) =>
+            ptsChat.listCrossProjectMessages(input),
+          [WS_METHODS.ptsGetProjectUsage]: (input) => ptsChat.getProjectUsage(input.projectId),
+          [WS_METHODS.ptsSendCrossProjectMessage]: (input) =>
+            ptsChat.sendUserCrossProjectReply(input),
+          [WS_METHODS.ptsRestartCoordinator]: (input) => ptsChat.restartCoordinator(input),
           [WS_METHODS.ptsListPosts]: (input) => ptsBoard.listPosts(input.threadId, input.sinceSeq),
           [WS_METHODS.ptsListProjectSwarms]: (input) => ptsBoard.listProjectSwarms(input.projectId),
           [WS_METHODS.ptsTranslatePosts]: (input) =>
@@ -5341,6 +5349,7 @@ export const layer = Layer.unwrap(
     const issues = yield* IssueService.IssueService;
     const ptsBoard = yield* PtsBoard.PtsBoardService;
     const ptsItems = yield* PtsItems.PtsProjectItemService;
+    const ptsChat = yield* PtsProjectChatService;
     const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
     const ptsSettings = yield* PtsSettings.PtsSettingsService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -5389,6 +5398,7 @@ export const layer = Layer.unwrap(
                 Layer.mergeAll(
                   Layer.succeed(PtsBoard.PtsBoardService, ptsBoard),
                   Layer.succeed(PtsItems.PtsProjectItemService, ptsItems),
+                  Layer.succeed(PtsProjectChatService, ptsChat),
                   Layer.succeed(PtsMeta.PtsProjectMetaService, ptsMeta),
                   Layer.succeed(PtsSettings.PtsSettingsService, ptsSettings),
                 ),

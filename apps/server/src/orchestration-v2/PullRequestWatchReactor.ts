@@ -1,3 +1,4 @@
+import { IsProjectPaused } from "../pts/ProjectRuntimePolicy.ts";
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
@@ -317,6 +318,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   pullRequests: PullRequestWatchSource["Service"],
 ) {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const isPaused = yield* IsProjectPaused;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
@@ -414,6 +416,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     wake?: Wake,
     endedWatch?: ThreadPullRequestWatch,
   ) {
+    if (wake && (yield* isPaused(target.thread.projectId))) return;
     const uuid = yield* random.uuidV4();
     yield* engine.dispatch({
       type: "thread.pull-request-watch.sync",

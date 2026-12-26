@@ -19236,7 +19236,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               recovery &&
               limitRecoveryCommand(
                 recovery,
-                settings.autoResumeLimitedThreads,
+                recovery.projectAutoResume ?? settings.autoResumeLimitedThreads,
                 DateTime.toEpochMillis(now),
                 settings.snoozeLimitedThreads,
               );

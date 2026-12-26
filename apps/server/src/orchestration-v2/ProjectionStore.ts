@@ -270,7 +270,11 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   readonly refusedContinuationOfRunId?: RunId;
 };
 
-type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
+type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & {
+  readonly latestRunModel: string;
+  readonly projectId: ProjectId;
+  readonly projectAutoResume: boolean | null;
+};
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -7521,7 +7525,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
+        const projectResume = sql`CASE WHEN json_type(CASE WHEN json_valid(pts.options_json) THEN pts.options_json END,'$.autoResumeOnLimitReset') IN ('true','false') THEN json_extract(pts.options_json,'$.autoResumeOnLimitReset') END`;
         const rows = yield* sql<{
+          readonly project_resume: number | null;
           readonly payload_json: string;
           readonly updated_at: string;
           readonly run_id: string;
@@ -7533,7 +7539,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly run_model: string;
           readonly last_error: string | null;
         }>`
-          SELECT t.payload_json, t.updated_at, r.run_id, r.completed_at, r.requested_at,
+          SELECT t.payload_json, t.updated_at, r.run_id, r.completed_at, r.requested_at, ${projectResume} AS project_resume,
             json_extract(r.payload_json, '$.modelSelection.model') AS run_model,
             item.payload_json AS failure_payload_json,
             json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') AS continuation_of_run_id,
@@ -7577,6 +7583,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${refusedSourceOf("c1", "r")}
           ${refusedSourceOf("c2", "c1")}
           ${refusedSourceOf("c3", "c2")}
+          LEFT JOIN pts_projects pts ON pts.project_id=t.project_id
           WHERE t.deleted_at IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
             AND t.provider_instance_id = r.provider_instance_id
@@ -7599,7 +7606,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
+                : sql`pts.paused_at IS NULL AND ${projectResume} IS NOT 0 AND (${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND (
@@ -7630,7 +7637,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 )
                 AND (
-                  ${booleanInt(options.autoResume)}
+                  COALESCE(${projectResume}, ${booleanInt(options.autoResume)})
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                   -- A per-thread resume of the run a refused continuation retries carries over.
                   OR (
@@ -7689,6 +7696,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...(row.completed_at === null
               ? { latestRunRequestedAt: DateTime.makeUnsafe(row.requested_at) }
               : {}),
+            projectId: thread.projectId,
+            projectAutoResume: row.project_resume === null ? null : row.project_resume === 1,
             latestRunModel: row.run_model,
             latestRunCompletedAt:
               row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),

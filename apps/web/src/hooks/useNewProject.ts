@@ -8,13 +8,14 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { type M, msg, useMessages } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { waitForProject } from "~/state/entities";
 import { projectEnvironment } from "~/state/projects";
+import { ptsPatchProjectMeta } from "~/state/pts";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { suggestAppAccessForRemote } from "../components/sourceControlAppAccessToast";
@@ -31,6 +32,26 @@ export function useNewProject() {
   const publishRepository = useAtomCommand(sourceControlEnvironment.publishRepository, {
     reportFailure: false,
   });
+
+  const patchProjectMeta = useAtomCommand(ptsPatchProjectMeta, { reportFailure: false });
+
+  const saveInitialGoal = async (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    initialGoal: string,
+  ) => {
+    const result = await patchProjectMeta({ environmentId, input: { projectId, initialGoal } });
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg("The project was created without its initial goal")),
+        description: m(
+          msg`${{ error: errorMessage(squashAtomCommandFailure(result), m) }} You can add the goal in the project's settings.`,
+        ),
+      }),
+    );
+  };
 
   const publishNewRepository = async (input: {
     readonly environmentId: EnvironmentId;
@@ -76,6 +97,7 @@ export function useNewProject() {
       readonly environmentId: EnvironmentId;
       readonly name: string;
       readonly publishTo: NewProjectPublishTarget | null;
+      readonly initialGoal?: string | undefined;
     },
     openProject: (projectRef: ScopedProjectRef, project: EnvironmentProject) => Promise<void>,
   ): Promise<boolean> => {
@@ -114,6 +136,8 @@ export function useNewProject() {
             },
       ),
     );
+    const initialGoal = input.initialGoal?.trim() ?? "";
+    if (initialGoal !== "") void saveInitialGoal(input.environmentId, projectId, initialGoal);
     if (input.publishTo) {
       void publishNewRepository({
         environmentId: input.environmentId,

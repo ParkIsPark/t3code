@@ -1,16 +1,18 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { T, useGT } from "gt-react";
 import { LayoutGridIcon, MessagesSquareIcon } from "lucide-react";
 
 import { useRightPanelStore } from "../../rightPanelStore";
 import { ptsProjectItemsAtom, ptsProjectSwarmsAtom } from "../../state/pts";
 import { useEnvironmentQueryData } from "../../state/query";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { activeSwarmCount } from "./ptsPresentation";
+import { PtsProjectSettingsButton } from "./PtsProjectSettingsButton";
 
 export function PtsChatHeaderActions(props: {
   readonly threadRef: ScopedThreadRef;
@@ -74,6 +76,17 @@ export function PtsChatHeaderActions(props: {
           side="bottom"
         />
       )}
+      <PtsProjectSettingsButton
+        environmentId={environmentId}
+        projectId={projectId}
+        viewedThreadId={threadId}
+        onFollowCoordinator={(coordinatorId) =>
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(environmentId, coordinatorId)),
+          })
+        }
+      />
     </div>
   );
 }

@@ -12,6 +12,15 @@ import { msg, type Msg } from "gt-react";
 
 import type { SwarmWorker } from "./swarmGraphLayout";
 
+export const SCALE_LABELS: Record<PtsSwarmSettings["defaultScale"], string | Msg> = {
+  auto: msg({ context: "swarm work scale: the agent decides" })`Auto`,
+  single: msg({ context: "swarm work scale: one agent" })`Single`,
+  swarm: msg({ context: "swarm work scale: a lead with workers" })`Swarm`,
+};
+
+/** The translation models the machine runs itself; any other model is typed in. */
+export const LOCAL_TRANSLATION_MODELS = ["gemma-26b", "qwen-9b"];
+
 export type WorkerStatus = SwarmWorker["status"];
 
 /** A board's worker as the server sees it now; null while only an old wait post speaks for it. */

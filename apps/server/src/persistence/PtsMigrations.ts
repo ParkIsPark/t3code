@@ -4,6 +4,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 const migrations = [
   [1, "PtsTables", Effect.promise(() => import("./PtsMigrations/001_PtsTables.ts"))],
+  [
+    2,
+    "PtsCrossProjectChat",
+    Effect.promise(() => import("./PtsMigrations/002_PtsCrossProjectChat.ts")),
+  ],
 ] as const;
 const loader: Migrator.Loader<never> = Effect.succeed(migrations);
 export const PTS_BUILD_MIGRATION_HEAD = Math.max(...migrations.map(([id]) => id));

@@ -41,6 +41,21 @@ const ptsSettingsAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtom
   tag: WS_METHODS.ptsGetSettings,
 });
 
+const ptsCrossProjectMessagesAtomFamily = createEnvironmentRpcQueryAtomFamily(
+  connectionAtomRuntime,
+  {
+    label: "environment-data:pts:cross-project-messages",
+    tag: WS_METHODS.ptsListCrossProjectMessages,
+    refreshIntervalMs: 10_000,
+  },
+);
+
+const ptsProjectUsageAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:pts:project-usage",
+  tag: WS_METHODS.ptsGetProjectUsage,
+  refreshIntervalMs: 30_000,
+});
+
 // Queries are cached by their exact input, so readers and refreshes both build it here.
 export const ptsBoardPostsAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
   ptsBoardPostsAtomFamily({ environmentId, input: { threadId } });
@@ -52,6 +67,18 @@ export const ptsProjectMetaAtom = (environmentId: EnvironmentId, projectId: Proj
   ptsProjectMetaAtomFamily({ environmentId, input: { projectId } });
 export const ptsSettingsAtom = (environmentId: EnvironmentId) =>
   ptsSettingsAtomFamily({ environmentId, input: {} });
+/** Messages the project received, or the ones that reached one of its threads. */
+export const ptsCrossProjectMessagesAtom = (
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  targetThreadId?: ThreadId,
+) =>
+  ptsCrossProjectMessagesAtomFamily({
+    environmentId,
+    input: targetThreadId === undefined ? { projectId } : { projectId, targetThreadId, limit: 50 },
+  });
+export const ptsProjectUsageAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
+  ptsProjectUsageAtomFamily({ environmentId, input: { projectId } });
 
 const refreshItems = (
   { environmentId }: { readonly environmentId: EnvironmentId },
@@ -119,6 +146,37 @@ export const ptsPatchProjectMeta = createEnvironmentRpcCommand(connectionAtomRun
 export const ptsPatchSettings = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:pts:patch-settings",
   tag: WS_METHODS.ptsPatchSettings,
+  scheduler,
+  concurrency: { mode: "serial", key: ({ environmentId }) => `settings:${environmentId}` },
   onSuccess: ({ environmentId }, registry) =>
-    Effect.sync(() => registry.refresh(ptsSettingsAtom(environmentId))),
+    awaitAtomResult(registry, ptsSettingsAtom(environmentId), { refresh: true }).pipe(
+      Effect.ignore,
+    ),
+});
+
+export const ptsSendCrossProjectMessage = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:send-cross-project-message",
+  tag: WS_METHODS.ptsSendCrossProjectMessage,
+  onSuccess: ({ environmentId, input }, registry, sent) =>
+    Effect.sync(() => {
+      registry.refresh(ptsCrossProjectMessagesAtom(environmentId, input.sourceProjectId));
+      registry.refresh(ptsCrossProjectMessagesAtom(environmentId, sent.targetProjectId));
+      registry.refresh(
+        ptsCrossProjectMessagesAtom(environmentId, sent.targetProjectId, sent.threadId),
+      );
+    }),
+});
+
+export const ptsRestartCoordinator = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:restart-coordinator",
+  tag: WS_METHODS.ptsRestartCoordinator,
+  scheduler,
+  concurrency: {
+    mode: "serial",
+    key: ({ environmentId, input }) => `meta:${environmentId}:${input.projectId}`,
+  },
+  onSuccess: ({ environmentId, input }, registry) =>
+    awaitAtomResult(registry, ptsProjectMetaAtom(environmentId, input.projectId), {
+      refresh: true,
+    }).pipe(Effect.ignore),
 });

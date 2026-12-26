@@ -1,3 +1,4 @@
+import { IsProjectPaused, ProjectDueHints } from "../pts/ProjectRuntimePolicy.ts";
 import {
   CommandId,
   MessageId,
@@ -547,6 +548,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
     SELECT * FROM scheduled_tasks
     WHERE enabled = 1 AND next_run_at IS NOT NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
+      AND NOT EXISTS (SELECT 1 FROM pts_projects p WHERE p.project_id=scheduled_tasks.project_id AND p.paused_at IS NOT NULL)
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
   const tasks: ScheduledTask[] = [];
@@ -638,8 +640,12 @@ export const layer = Layer.effect(
     const activeRuns = yield* Ref.make<ReadonlySet<ScheduledTaskId>>(new Set());
     // Notifications re-emit the full list; slow subscribers need only the newest dirty signal.
     const changesPubSub = yield* PubSub.sliding<void>(1);
-    const dueTasks = DueHint.make();
-    const pendingWebhooks = DueHint.make();
+    const hints = yield* ProjectDueHints;
+    const isPaused = yield* IsProjectPaused;
+    const dueTasks = hints?.tasks ?? DueHint.make();
+    const pendingWebhooks = hints?.webhooks ?? DueHint.make();
+    const webhookEnabled = sql`NOT EXISTS (SELECT 1 FROM scheduled_tasks s JOIN pts_projects p ON p.project_id=s.project_id
+      WHERE s.task_id=scheduled_task_webhook_pending.task_id AND p.paused_at IS NOT NULL)`;
     // Every scheduled_tasks write that can change next_run_at, enabled or run state notifies.
     const notifyChanged = dueTasks.invalidate.pipe(
       Effect.andThen(PubSub.publish(changesPubSub, undefined)),
@@ -1525,6 +1531,13 @@ export const layer = Layer.effect(
           return { task, threadId: null, dispatchFailed: false };
         }
         const { task: active, pendingMessageId } = found;
+        if (yield* isPaused(active.projectId)) {
+          if (webhook)
+            return yield* new WebhookDeliverySkipped({ reason: "The project is paused." });
+          if (trigger === "scheduled")
+            return { task: active, threadId: null, dispatchFailed: false };
+          return yield* taskError("The project is paused.", { taskId: active.id });
+        }
         if (
           webhook !== undefined &&
           (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
@@ -1721,7 +1734,13 @@ export const layer = Layer.effect(
                         Effect.flatMap((shell) =>
                           shell === null || shell.projectId === projectId
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : isPaused(shell.projectId).pipe(
+                                Effect.flatMap((paused) =>
+                                  paused
+                                    ? Effect.fail(error)
+                                    : sendBound(threadId, shell.projectId, retries - 1),
+                                ),
+                              ),
                         ),
                       ),
               }),
@@ -1977,6 +1996,7 @@ export const layer = Layer.effect(
       }>`
         SELECT task_id, schedule_json, next_run_at FROM scheduled_tasks
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        AND NOT EXISTS (SELECT 1 FROM pts_projects p WHERE p.project_id=scheduled_tasks.project_id AND p.paused_at IS NOT NULL)
       `.pipe(NodeSqliteClient.readOnly);
       for (const row of rows) {
         const schedule = yield* Effect.option(decodeScheduleJson(row.schedule_json));
@@ -3445,14 +3465,14 @@ export const layer = Layer.effect(
       const now = yield* Clock.currentTimeMillis;
       if (yield* pendingWebhooks.isIdle(now)) return;
       const readVersion = yield* pendingWebhooks.version;
-      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now}`;
+      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now} AND ${webhookEnabled}`;
       const tasks = yield* sql<{ task_id: ScheduledTaskId }>`
         SELECT DISTINCT task_id FROM scheduled_task_webhook_pending WHERE state IN ('dispatching', 'running', 'completed', 'failed')
       `.pipe(NodeSqliteClient.readOnly);
       // Workers can leave rows behind to retry, so keep polling while any are claimed.
       if (tasks.length === 0) {
         const [next] = yield* sql<{ due_at: number | null }>`
-          SELECT MIN(due_at) AS due_at FROM scheduled_task_webhook_pending WHERE state = 'pending'
+          SELECT MIN(due_at) AS due_at FROM scheduled_task_webhook_pending WHERE state = 'pending' AND ${webhookEnabled}
         `.pipe(NodeSqliteClient.readOnly);
         yield* pendingWebhooks.record(readVersion, next?.due_at ?? Infinity, now);
       }

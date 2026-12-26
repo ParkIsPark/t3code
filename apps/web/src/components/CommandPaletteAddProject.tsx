@@ -11,6 +11,7 @@ import { T, useGT } from "gt-react";
 import { sourceControlIcon } from "~/sourceControlPresentation";
 import { ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { PickerRowContent } from "./ui/picker-row-content";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
@@ -155,6 +156,37 @@ export function NewProjectSummary(props: {
           }
         />
       </div>
+    </div>
+  );
+}
+
+export function NewProjectGoalInput(props: {
+  readonly value: string;
+  readonly readOnly: boolean;
+  readonly onValueChange: (value: string) => void;
+  readonly onSubmit: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="shrink-0 px-4 pt-1 pb-2">
+      <Input
+        size="sm"
+        dir="auto"
+        maxLength={8_000}
+        value={props.value}
+        readOnly={props.readOnly}
+        aria-label={gt`Initial goal (optional)`}
+        placeholder={gt`Initial goal (optional)`}
+        onChange={(event) => props.onValueChange(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          event.stopPropagation();
+          // Enter that confirms an IME composition is part of typing the goal.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          props.onSubmit();
+        }}
+      />
     </div>
   );
 }

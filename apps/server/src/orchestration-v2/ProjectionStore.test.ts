@@ -9235,6 +9235,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         if (lastErrorClass === "usage_limit") {
           assert.deepEqual(candidate, {
             id: sqlShell.id,
+            projectId: sqlShell.projectId,
+            projectAutoResume: null,
             providerInstanceId: sqlShell.providerInstanceId,
             status: sqlShell.status,
             lastErrorClass: sqlShell.lastErrorClass,
@@ -9255,6 +9257,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* store.apply(turnItemUpdatedEvent("event:limit-shell:error", limitItem));
       yield* applyRun("failed");
       yield* assertSummary("Plan limit reached.", "usage_limit");
+      const policySql = yield* SqlClient.SqlClient;
+      const policyProject = (yield* store.getThreadProjection(threadId)).thread.projectId;
+      const candidateFor = (autoResume: boolean) =>
+        store
+          .getLimitRecoveryCandidates({ now, autoResume, snooze: false })
+          .pipe(Effect.map((rows) => rows.find((row) => row.id === threadId)));
+      yield* policySql`INSERT INTO pts_projects(project_id,options_json) VALUES(${policyProject},'{"autoResumeOnLimitReset":true}')`;
+      assert.isTrue((yield* candidateFor(false))?.projectAutoResume);
+      yield* policySql`UPDATE pts_projects SET paused_at='now' WHERE project_id=${policyProject}`;
+      assert.isUndefined(yield* candidateFor(true));
+      yield* policySql`UPDATE pts_projects SET paused_at=NULL,options_json='{"autoResumeOnLimitReset":false}' WHERE project_id=${policyProject}`;
+      assert.isUndefined(yield* candidateFor(true));
+      yield* policySql`DELETE FROM pts_projects WHERE project_id=${policyProject}`;
       const queuedRunId = RunId.make("run:limit-shell:queued");
       yield* store.apply(
         runEvent(

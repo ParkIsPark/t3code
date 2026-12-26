@@ -1,3 +1,4 @@
+import { PtsProjectChatService } from "../../../pts/PtsProjectChatService.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PtsError } from "@t3tools/contracts/pts";
 import * as Effect from "effect/Effect";
@@ -18,6 +19,13 @@ const caller = Effect.gen(function* () {
 const failure = (error: PtsError) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
 export const layer = McpToolAccess.toLayer(PtsToolkit, {
+  pts_project_send: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const thread = yield* caller;
+      const chat = yield* PtsProjectChatService;
+      return yield* chat.sendToProject({ ...input, caller: thread }).pipe(Effect.mapError(failure));
+    }),
+  ),
   pts_board_post: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const thread = yield* caller;

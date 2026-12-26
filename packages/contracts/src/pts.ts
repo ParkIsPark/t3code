@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { ProjectId, ThreadId } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { MessageId, ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
 
 export const PtsBoardPostKind = Schema.Literals([
   "spawn",
@@ -103,7 +104,47 @@ export const PtsPinnedArtifact = Schema.Struct({
   createdAt: Schema.String,
 });
 export type PtsPinnedArtifact = typeof PtsPinnedArtifact.Type;
+const notificationMode = Schema.Literals(["all", "mentions", "off"]);
+const threadNotificationMode = Schema.Literals(["approval", "all", "off"]);
+export const PtsProjectNotifications = Schema.Struct({
+  project: notificationMode.pipe(Schema.withDecodingDefault(Effect.succeed("all" as const))),
+  coordinator: notificationMode.pipe(Schema.withDecodingDefault(Effect.succeed("all" as const))),
+  threads: threadNotificationMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("approval" as const)),
+  ),
+});
+export type PtsProjectNotifications = typeof PtsProjectNotifications.Type;
+export const PtsProjectOptions = Schema.Struct({
+  coordinatorModel: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  notifications: PtsProjectNotifications.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  autoResumeOnLimitReset: Schema.NullOr(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  allowCrossProjectChat: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  defaultWorktreeMode: PtsWorktreeMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("share" as const)),
+  ),
+});
+export type PtsProjectOptions = typeof PtsProjectOptions.Type;
+export const PtsProjectOptionsPatch = Schema.Struct({
+  coordinatorModel: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  notifications: Schema.optionalKey(
+    Schema.Struct({
+      project: Schema.optionalKey(notificationMode),
+      coordinator: Schema.optionalKey(notificationMode),
+      threads: Schema.optionalKey(threadNotificationMode),
+    }),
+  ),
+  autoResumeOnLimitReset: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  allowCrossProjectChat: Schema.optionalKey(Schema.Boolean),
+  defaultWorktreeMode: Schema.optionalKey(PtsWorktreeMode),
+});
+export type PtsProjectOptionsPatch = typeof PtsProjectOptionsPatch.Type;
+
 export const PtsProjectMeta = Schema.Struct({
+  options: PtsProjectOptions,
   projectId: ProjectId,
   coordinatorThreadId: Schema.NullOr(ThreadId),
   instructions: Schema.String,
@@ -116,6 +157,7 @@ export type PtsProjectMeta = typeof PtsProjectMeta.Type;
 export const PtsGetProjectMeta = Schema.Struct({ projectId: ProjectId });
 export type PtsGetProjectMeta = typeof PtsGetProjectMeta.Type;
 export const PtsPatchProjectMeta = Schema.Struct({
+  options: Schema.optionalKey(PtsProjectOptionsPatch),
   projectId: ProjectId,
   coordinatorThreadId: Schema.optionalKey(PtsProjectMeta.fields.coordinatorThreadId),
   instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32768))),
@@ -142,6 +184,75 @@ export const PtsPatchProjectMeta = Schema.Struct({
   pausedAt: Schema.optionalKey(PtsProjectMeta.fields.pausedAt),
 });
 export type PtsPatchProjectMeta = typeof PtsPatchProjectMeta.Type;
+
+export const PtsCrossProjectMessage = Schema.Struct({
+  id: Schema.String,
+  targetProjectId: ProjectId,
+  targetThreadId: ThreadId,
+  messageId: MessageId,
+  sourceProjectId: Schema.NullOr(ProjectId),
+  sourceProjectTitle: Schema.String,
+  sourceThreadId: ThreadId,
+  sourceThreadTitle: Schema.String,
+  senderProviderInstanceId: Schema.NullOr(Schema.String),
+  senderModel: Schema.NullOr(Schema.String),
+  senderLabel: Schema.String,
+  bodyPreview: Schema.String,
+  createdAt: Schema.String,
+});
+export type PtsCrossProjectMessage = typeof PtsCrossProjectMessage.Type;
+export const PtsListCrossProjectMessages = Schema.Struct({
+  projectId: ProjectId,
+  targetThreadId: Schema.optionalKey(ThreadId),
+  limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+});
+export type PtsListCrossProjectMessages = typeof PtsListCrossProjectMessages.Type;
+export const PtsSendCrossProjectMessage = Schema.Struct({
+  targetProjectId: ProjectId,
+  sourceProjectId: ProjectId,
+  sourceThreadId: ThreadId,
+  message: body,
+});
+export type PtsSendCrossProjectMessage = typeof PtsSendCrossProjectMessage.Type;
+export const PtsRestartCoordinator = Schema.Struct({ projectId: ProjectId });
+export type PtsRestartCoordinator = typeof PtsRestartCoordinator.Type;
+export const PtsRestartCoordinatorResult = Schema.Struct({
+  coordinatorThreadId: ThreadId,
+  meta: PtsProjectMeta,
+});
+export type PtsRestartCoordinatorResult = typeof PtsRestartCoordinatorResult.Type;
+export const PtsProjectSendInput = Schema.Struct({
+  targetProjectId: Schema.optionalKey(ProjectId),
+  targetProjectName: Schema.optionalKey(title),
+  message: body,
+  mode: Schema.optionalKey(Schema.Literals(["auto", "steer", "queue", "restart"])),
+  clientRequestId: Schema.optionalKey(title),
+});
+export type PtsProjectSendInput = typeof PtsProjectSendInput.Type;
+export const PtsProjectSendResult = Schema.Struct({
+  targetProjectId: ProjectId,
+  threadId: ThreadId,
+  messageId: MessageId,
+  runId: RunId,
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+});
+export type PtsProjectSendResult = typeof PtsProjectSendResult.Type;
+export const PtsGetProjectUsage = Schema.Struct({ projectId: ProjectId });
+export type PtsGetProjectUsage = typeof PtsGetProjectUsage.Type;
+export const PtsProjectUsageSummary = Schema.Struct({
+  projectWeeklyTokens: Schema.Number,
+  totalWeeklyTokens: Schema.Number,
+  weeklySharePercent: Schema.Number,
+  topThreads: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      title: Schema.String,
+      tokens: Schema.Number,
+      updatedAt: Schema.String,
+    }),
+  ),
+});
+export type PtsProjectUsageSummary = typeof PtsProjectUsageSummary.Type;
 
 export const PtsProjectItem = Schema.Struct({
   id: Schema.String,

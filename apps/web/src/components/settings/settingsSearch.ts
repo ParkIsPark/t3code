@@ -32,6 +32,7 @@ export type SettingsPath =
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/threads"
+  | "/settings/swarm"
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
@@ -113,6 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
+  "/settings/swarm": msg("Swarm"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -163,6 +165,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/providers",
       "/settings/tools",
       "/settings/threads",
+      "/settings/swarm",
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
@@ -1766,6 +1769,110 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/archived",
     searchTerms: [msg("restore reopen deleted history projects")],
   },
+  {
+    id: "swarm-default-scale",
+    title: msg("Default work scale"),
+    to: "/settings/swarm",
+    searchTerms: [msg("auto single agent coordinator workers size")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-max-working",
+    title: msg("Agents working at once"),
+    to: "/settings/swarm",
+    searchTerms: [msg("maximum concurrent parallel workers limit")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-retire-after",
+    title: msg("Retire silent agents after"),
+    to: "/settings/swarm",
+    searchTerms: [msg("unresponsive timeout idle worker minutes")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-ping-pong-limit",
+    title: msg("Back-and-forth limit"),
+    to: "/settings/swarm",
+    searchTerms: [msg("ping pong loop rounds messages agents")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-review",
+    title: msg("Review method"),
+    to: "/settings/swarm",
+    searchTerms: [msg("cross check reviewer verify provider")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-worktree",
+    title: msg("Default worktree"),
+    to: "/settings/swarm",
+    searchTerms: [msg("share branch isolate files checkout")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-language",
+    title: msg("Work language"),
+    to: "/settings/swarm",
+    searchTerms: [msg("english korean board posts agents")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-translate-when",
+    title: msg("Translate posts"),
+    to: "/settings/swarm",
+    searchTerms: [msg("translation korean automatic on demand off")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-translate-model",
+    title: msg("Translation model"),
+    to: "/settings/swarm",
+    searchTerms: [msg("gemma qwen local korean translator")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-translate-targets",
+    title: msg("What to translate"),
+    to: "/settings/swarm",
+    searchTerms: [msg("translation board activity posts")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-keep-korean",
+    title: msg("Keep Korean artifacts"),
+    to: "/settings/swarm",
+    searchTerms: [msg("translation original artifact language")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-promotable",
+    title: msg("Posts you can promote"),
+    to: "/settings/swarm",
+    searchTerms: [msg("project board decision finding artifact keep")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
+    id: "swarm-board-retention",
+    title: msg("Board history"),
+    to: "/settings/swarm",
+    searchTerms: [msg("retention keep delete summary 30 days cleanup")],
+    environmentOnly: true,
+    scope: "environment",
+  },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
 export type SettingsSearchItemId = (typeof SETTINGS_SEARCH_ITEMS)[number]["id"];
@@ -1784,6 +1891,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/threads": null,
+  "/settings/swarm": "environment",
   "/settings/browser": null,
   "/settings/devices": null,
   "/settings/source-control": "environment-defaults",

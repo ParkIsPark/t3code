@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
-import { ChevronDownIcon, LanguagesIcon } from "lucide-react";
+import { ChevronDownIcon, LanguagesIcon, SettingsIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -25,9 +26,10 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { untranslatedPosts } from "./ptsPresentation";
+import { LOCAL_TRANSLATION_MODELS, untranslatedPosts } from "./ptsPresentation";
 import { usePtsResult } from "./usePtsActions";
 
 /** The most posts one request may name. */
@@ -40,8 +42,6 @@ interface PaidOffer {
   readonly seqs: readonly number[];
 }
 
-const LOCAL_MODELS = ["gemma-26b", "qwen-9b"];
-
 /**
  * The language of every swarm board, and what translates it. Translation starts only from a
  * press here: boards refresh every few seconds, so starting it from data would repeat a failure.
@@ -53,6 +53,7 @@ export function PtsTranslatorBar(props: {
 }) {
   const { environmentId, threadId } = props;
   const gt = useGT();
+  const navigate = useNavigate();
   const report = usePtsResult();
   const showKorean = usePtsUiStore((state) => state.boardShowKorean);
   const setShowKorean = usePtsUiStore((state) => state.setBoardShowKorean);
@@ -150,6 +151,21 @@ export function PtsTranslatorBar(props: {
           environmentId={environmentId}
           model={settings?.translate.model ?? null}
         />
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={gt`Swarm settings`}
+              onClick={() =>
+                void navigate({ to: "/settings/swarm", search: { machine: environmentId } })
+              }
+            >
+              <SettingsIcon />
+            </Button>
+          }
+          label={<T>Swarm settings</T>}
+        />
       </div>
       {reason !== null ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 text-2xs text-warning-foreground">
@@ -202,9 +218,10 @@ export function PtsTranslatorBar(props: {
   );
 }
 
-function TranslatorModelPicker(props: {
+export function TranslatorModelPicker(props: {
   readonly environmentId: EnvironmentId;
   readonly model: string | null;
+  readonly variant?: "ghost-muted" | "outline";
 }) {
   const { environmentId, model } = props;
   const gt = useGT();
@@ -248,15 +265,17 @@ function TranslatorModelPicker(props: {
     );
   }
 
-  const models = LOCAL_MODELS.includes(model) ? LOCAL_MODELS : [...LOCAL_MODELS, model];
+  const models = LOCAL_TRANSLATION_MODELS.includes(model)
+    ? LOCAL_TRANSLATION_MODELS
+    : [...LOCAL_TRANSLATION_MODELS, model];
   return (
     <Menu>
       <MenuTrigger
         disabled={!canPatch}
         render={
           <Button
-            variant="ghost-muted"
-            size="xs"
+            variant={props.variant ?? "ghost-muted"}
+            size={props.variant === "outline" ? "sm" : "xs"}
             aria-label={gt`Translation model: ${{ model }}`}
           />
         }

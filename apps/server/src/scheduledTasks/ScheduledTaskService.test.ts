@@ -195,6 +195,8 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
       tasks.map((task) => task.id),
       ["due-earlier", "due-now"],
     );
+    yield* sql`INSERT INTO pts_projects(project_id,paused_at) VALUES ('project:test','now')`;
+    assert.isEmpty(yield* ScheduledTaskService.listDueTasks(DateTime.makeUnsafe(now)));
     assert.equal(warnings.length, 6);
     const annotations = warnings.map(
       (warning) => (warning as ReadonlyArray<unknown>)[1] as Record<string, unknown>,

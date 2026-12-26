@@ -1,3 +1,4 @@
+import { PtsProjectChatService } from "../../../pts/PtsProjectChatService.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Pts from "@t3tools/contracts/pts";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -9,6 +10,24 @@ import * as Items from "../../../pts/PtsProjectItemService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 export const PtsToolkit = Toolkit.make(
+  Tool.make("pts_project_send", {
+    description:
+      "Send a message to another local project's coordinator by targetProjectId or exact unique targetProjectName. Reuse clientRequestId only to retry the same message.",
+    parameters: Pts.PtsProjectSendInput,
+    success: Pts.PtsProjectSendResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagement.ThreadManagementService,
+      PtsProjectChatService,
+    ],
+  })
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, false)
+    .annotate(Tool.OpenWorld, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("pts_board_post", {
     description:
       "Post in English to this swarm. Parent registers delegated workers via spawn with payload.handle and payload.childThreadId. Address handles without @, or all. Include summaryKo in Korean for decisions, findings and artifacts.",

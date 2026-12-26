@@ -1,3 +1,4 @@
+import * as Pts from "../pts/layer.ts";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -1145,6 +1146,16 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           message: "hi",
         });
         expect(sent.threadId).toBe(foreignThreadId);
+        const sql = yield* SqlClient.SqlClient;
+        expect(
+          yield* sql`SELECT body_preview FROM pts_cross_project_messages WHERE message_id=${sent.messageId}`,
+        ).toEqual([{ body_preview: "hi" }]);
+        yield* sql`INSERT INTO pts_projects(project_id,paused_at) VALUES(${foreignProjectId},'now')`;
+        const blocked = yield* service
+          .sendToThread(makeScope(), { threadId: foreignThreadId, message: "blocked" })
+          .pipe(Effect.flip);
+        expect(blocked.message).toBe("Target project is paused.");
+        yield* sql`DELETE FROM pts_projects WHERE project_id=${foreignProjectId}`;
 
         parentRuns = [];
         yield* service.readThread(makeScope(), { threadId: foreignThreadId });
@@ -1243,7 +1254,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           .sendToThread(makeScope(), { threadId: foreignThreadId, message: "after stop" })
           .pipe(Effect.flip);
         expect(stopped.code).toBe("parent_not_active");
-      }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(layer.pipe(Layer.provide(Pts.layer))));
     }),
   );
 

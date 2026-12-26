@@ -1945,6 +1945,7 @@ export function summarizeT3ToolCalls(
       }
       break;
     }
+    case "pts-project-send":
     case "thread-send": {
       const messages = countEntities(selected.map((call) => id(call.output?.messageId)));
       const threads = new Set(threadIds).size;

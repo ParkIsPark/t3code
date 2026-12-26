@@ -1,3 +1,4 @@
+import { GetProjectLimitPolicy, ProjectDueHints } from "../pts/ProjectRuntimePolicy.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,7 +28,8 @@ const makeSweep = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
-  const due = DueHint.make();
+  const due = (yield* ProjectDueHints)?.recovery ?? DueHint.make();
+  const getPolicy = yield* GetProjectLimitPolicy;
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
@@ -47,9 +49,13 @@ const makeSweep = Effect.gen(function* () {
     });
     let acted = false;
     for (const thread of candidates) {
+      const policy = yield* getPolicy(thread.projectId);
+      if (policy.paused || policy.autoResumeOnLimitReset === false) continue;
       const command = limitRecoveryCommand(
         thread,
-        preferences.autoResumeLimitedThreads,
+        policy.autoResumeOnLimitReset ??
+          thread.projectAutoResume ??
+          preferences.autoResumeLimitedThreads,
         nowMs,
         preferences.snoozeLimitedThreads,
       );

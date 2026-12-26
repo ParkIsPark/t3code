@@ -657,6 +657,10 @@ export const WS_METHODS = {
   deviceAction: "device.action",
 
   serverProbe: "server.probe",
+  ptsListCrossProjectMessages: "pts.listCrossProjectMessages",
+  ptsGetProjectUsage: "pts.getProjectUsage",
+  ptsSendCrossProjectMessage: "pts.sendCrossProjectMessage",
+  ptsRestartCoordinator: "pts.restartCoordinator",
   ptsListPosts: "pts.listPosts",
   ptsListProjectSwarms: "pts.listProjectSwarms",
   ptsTranslatePosts: "pts.translatePosts",
@@ -869,6 +873,26 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsPtsListCrossProjectMessagesRpc = Rpc.make(WS_METHODS.ptsListCrossProjectMessages, {
+  payload: Pts.PtsListCrossProjectMessages,
+  success: Schema.Array(Pts.PtsCrossProjectMessage),
+  error: Pts.PtsError,
+});
+const WsPtsGetProjectUsageRpc = Rpc.make(WS_METHODS.ptsGetProjectUsage, {
+  payload: Pts.PtsGetProjectUsage,
+  success: Pts.PtsProjectUsageSummary,
+  error: Pts.PtsError,
+});
+const WsPtsSendCrossProjectMessageRpc = Rpc.make(WS_METHODS.ptsSendCrossProjectMessage, {
+  payload: Pts.PtsSendCrossProjectMessage,
+  success: Pts.PtsProjectSendResult,
+  error: Pts.PtsError,
+});
+const WsPtsRestartCoordinatorRpc = Rpc.make(WS_METHODS.ptsRestartCoordinator, {
+  payload: Pts.PtsRestartCoordinator,
+  success: Pts.PtsRestartCoordinatorResult,
+  error: Pts.PtsError,
+});
 const WsPtsListPostsRpc = Rpc.make(WS_METHODS.ptsListPosts, {
   payload: Pts.PtsListPosts,
   success: Schema.Array(Pts.PtsBoardPost),
@@ -2909,6 +2933,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssuesCommentsRpc,
   WsIssuesTemplatesRpc,
   WsIssuesCandidatesRpc,
+  WsPtsListCrossProjectMessagesRpc,
+  WsPtsGetProjectUsageRpc,
+  WsPtsSendCrossProjectMessageRpc,
+  WsPtsRestartCoordinatorRpc,
   WsPtsListPostsRpc,
   WsPtsListProjectSwarmsRpc,
   WsPtsTranslatePostsRpc,
