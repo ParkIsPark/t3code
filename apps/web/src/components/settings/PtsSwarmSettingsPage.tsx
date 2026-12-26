@@ -23,6 +23,7 @@ const PING_PONG_LIMITS = [2, 3, 5] as const;
 const mergeSettings = (settings: PtsSwarmSettings, patch: PtsSettingsPatch): PtsSwarmSettings => ({
   ...settings,
   ...patch,
+  resources: { ...settings.resources, ...patch.resources },
   translate: { ...settings.translate, ...patch.translate },
 });
 

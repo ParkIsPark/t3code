@@ -17,7 +17,7 @@ export function isAppModalPage(pathname: string) {
 export function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") ||
-    /^\/(pull-requests|issues|workflows|project-board)\/?$/.test(pathname)
+    /^\/(pull-requests|issues|workflows|project-board|resources)\/?$/.test(pathname)
   );
 }
 

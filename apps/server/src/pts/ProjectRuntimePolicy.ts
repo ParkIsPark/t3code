@@ -1,4 +1,4 @@
-import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PtsProjectOptions } from "@t3tools/contracts/pts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -9,6 +9,18 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as DueHint from "../scheduling/DueHint.ts";
 
 type Lookup<A> = (projectId: ProjectId) => Effect.Effect<A>;
+export interface SessionBudgetInput {
+  readonly threadId: ThreadId | null;
+  readonly driver: string;
+  readonly model: string;
+}
+export const CheckSessionResourceBudget = Context.Reference<
+  (
+    input: SessionBudgetInput,
+  ) => Effect.Effect<{ readonly allowed: boolean; readonly warnings: ReadonlyArray<string> }>
+>("t3/pts/CheckSessionResourceBudget", {
+  defaultValue: () => () => Effect.succeed({ allowed: true, warnings: [] }),
+});
 export const IsProjectPaused = Context.Reference<Lookup<boolean>>("t3/pts/IsProjectPaused", {
   defaultValue: () => () => Effect.succeed(false),
 });

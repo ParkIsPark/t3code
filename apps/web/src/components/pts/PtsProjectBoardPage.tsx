@@ -37,6 +37,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { holdFocus } from "./holdFocus";
 import { CrossProjectSenderIcon } from "./PtsCrossProjectMessageRow";
+import { PtsLockStatusChip } from "./PtsLockStatusChip";
 import { PtsPanelNote, PtsPanelSection } from "./PtsPanelSection";
 import { activeSwarmCount } from "./ptsPresentation";
 import { SwarmSummaryLine } from "./PtsProjectBoardTab";
@@ -83,6 +84,7 @@ export function PtsProjectBoardPage() {
             {project === undefined ? null : (
               <>
                 <BoardTelemetry project={project} />
+                <PtsLockStatusChip environmentId={project.environmentId} />
                 <PtsProjectSettingsButton
                   key={scopedProjectKey(scopeProjectRef(project.environmentId, project.id))}
                   environmentId={project.environmentId}

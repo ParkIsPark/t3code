@@ -52,6 +52,7 @@ const make = Effect.gen(function* () {
       ...current,
       ...input,
       translate: { ...current.translate, ...input.translate },
+      resources: { ...current.resources, ...input.resources },
     }).pipe(
       Effect.mapError((cause) => new PtsError({ message: "Invalid swarm settings.", cause })),
     );

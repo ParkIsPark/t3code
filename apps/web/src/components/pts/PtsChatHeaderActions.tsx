@@ -11,6 +11,7 @@ import { useEnvironmentQueryData } from "../../state/query";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { PtsLockStatusChip } from "./PtsLockStatusChip";
 import { activeSwarmCount } from "./ptsPresentation";
 import { PtsProjectSettingsButton } from "./PtsProjectSettingsButton";
 
@@ -76,6 +77,7 @@ export function PtsChatHeaderActions(props: {
           side="bottom"
         />
       )}
+      <PtsLockStatusChip environmentId={environmentId} />
       <PtsProjectSettingsButton
         environmentId={environmentId}
         projectId={projectId}

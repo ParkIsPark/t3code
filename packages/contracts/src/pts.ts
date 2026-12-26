@@ -297,7 +297,173 @@ const translate = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(true as const)),
   ),
 });
+const intRange = (minimum: number, maximum: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+export const PtsAgentBusAddress = Schema.String.check(
+  Schema.isPattern(/^(codex|claude|gemini|gemini-cli):[a-zA-Z0-9._-]{1,128}$/),
+);
+const resourceFields = {
+  enforcementMode: Schema.Literals(["observe", "block"]),
+  maxRamPercent: intRange(20, 95),
+  maxVramPercent: intRange(20, 95),
+  maxCpuPercent: intRange(20, 100),
+  estimatedSessionRamMb: intRange(128, 16384),
+  estimatedLocalModelVramMb: intRange(512, 49152),
+  agentBusAddress: PtsAgentBusAddress,
+};
+const optionalMetricStatus = Schema.Literals(["ok", "warn", "exceeded", "unavailable"]);
+const resource = Schema.NonEmptyString.check(Schema.isMaxLength(64));
+export const PtsResourceBudgetSettings = Schema.Struct({
+  enforcementMode: resourceFields.enforcementMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("observe" as const)),
+  ),
+  maxRamPercent: resourceFields.maxRamPercent.pipe(Schema.withDecodingDefault(Effect.succeed(85))),
+  maxVramPercent: resourceFields.maxVramPercent.pipe(
+    Schema.withDecodingDefault(Effect.succeed(90)),
+  ),
+  maxCpuPercent: resourceFields.maxCpuPercent.pipe(Schema.withDecodingDefault(Effect.succeed(90))),
+  estimatedSessionRamMb: resourceFields.estimatedSessionRamMb.pipe(
+    Schema.withDecodingDefault(Effect.succeed(1024)),
+  ),
+  estimatedLocalModelVramMb: resourceFields.estimatedLocalModelVramMb.pipe(
+    Schema.withDecodingDefault(Effect.succeed(8192)),
+  ),
+  agentBusAddress: resourceFields.agentBusAddress.pipe(
+    Schema.withDecodingDefault(Effect.succeed("codex:t3code-ui")),
+  ),
+});
+export type PtsResourceBudgetSettings = typeof PtsResourceBudgetSettings.Type;
+export const PtsGpuDevice = Schema.Struct({
+  index: Schema.Int,
+  name: Schema.String,
+  vramUsedMb: Schema.Int,
+  vramTotalMb: Schema.Int,
+  utilizationPercent: Schema.NullOr(Schema.Number),
+  temperatureC: Schema.NullOr(Schema.Number),
+});
+export type PtsGpuDevice = typeof PtsGpuDevice.Type;
+export const PtsGpuProcess = Schema.Struct({
+  pid: Schema.Int,
+  name: Schema.String,
+  vramUsedMb: Schema.NullOr(Schema.Int),
+});
+export type PtsGpuProcess = typeof PtsGpuProcess.Type;
+export const PtsBusLockHolder = Schema.Struct({
+  address: Schema.String,
+  name: Schema.String,
+  note: Schema.String,
+  since: Schema.String,
+  renewedAt: Schema.NullOr(Schema.String),
+  expiresAt: Schema.NullOr(Schema.String),
+  state: Schema.NullOr(Schema.Literals(["active", "offered"])),
+  offeredAt: Schema.NullOr(Schema.String),
+  acceptBy: Schema.NullOr(Schema.String),
+});
+export type PtsBusLockHolder = typeof PtsBusLockHolder.Type;
+export const PtsBusLockQueueEntry = Schema.Struct({
+  address: Schema.String,
+  name: Schema.String,
+  note: Schema.String,
+  queuedAt: Schema.String,
+});
+export type PtsBusLockQueueEntry = typeof PtsBusLockQueueEntry.Type;
+export const PtsBusLockEntry = Schema.Struct({
+  resource: Schema.String,
+  holder: PtsBusLockHolder,
+  queue: Schema.Array(PtsBusLockQueueEntry),
+});
+export type PtsBusLockEntry = typeof PtsBusLockEntry.Type;
+export const PtsPreSpawnDecision = Schema.Struct({
+  at: Schema.String,
+  threadId: Schema.NullOr(ThreadId),
+  driver: Schema.String,
+  model: Schema.String,
+  outcome: Schema.Literals(["allowed", "warned", "blocked"]),
+  reason: Schema.String,
+  projectedRamPercent: Schema.Number,
+  projectedVramPercent: Schema.NullOr(Schema.Number),
+});
+export type PtsPreSpawnDecision = typeof PtsPreSpawnDecision.Type;
+export const PtsResourceSnapshot = Schema.Struct({
+  sampledAt: Schema.String,
+  host: Schema.Struct({
+    cpuPercent: Schema.NullOr(Schema.Number),
+    cpuCount: Schema.Int,
+    ramUsedMb: Schema.Int,
+    ramTotalMb: Schema.Int,
+    ramPercent: Schema.Number,
+  }),
+  gpu: Schema.Struct({
+    available: Schema.Boolean,
+    reason: Schema.NullOr(Schema.String),
+    gpus: Schema.Array(PtsGpuDevice),
+    totalVramUsedMb: Schema.Int,
+    totalVramMb: Schema.Int,
+    vramPercent: Schema.NullOr(Schema.Number),
+    processes: Schema.Array(PtsGpuProcess),
+  }),
+  budget: Schema.Struct({
+    settings: PtsResourceBudgetSettings,
+    ramStatus: Schema.Literals(["ok", "warn", "exceeded"]),
+    vramStatus: optionalMetricStatus,
+    cpuStatus: optionalMetricStatus,
+    projectedNewSessionRamPercent: Schema.Number,
+    wouldBlockNewSession: Schema.Boolean,
+    warnings: Schema.Array(Schema.String),
+  }),
+  locks: Schema.Struct({
+    status: Schema.Literals(["connected", "offline", "unavailable"]),
+    reason: Schema.NullOr(Schema.String),
+    selfAddress: Schema.String,
+    locks: Schema.Array(PtsBusLockEntry),
+  }),
+  recentDecisions: Schema.Array(PtsPreSpawnDecision).check(Schema.isMaxLength(20)),
+});
+export type PtsResourceSnapshot = typeof PtsResourceSnapshot.Type;
+export const PtsAcquireLock = Schema.Struct({
+  resource,
+  note: body,
+  leaseMinutes: Schema.optionalKey(intRange(1, 240)),
+});
+export type PtsAcquireLock = typeof PtsAcquireLock.Type;
+export const PtsAcquireLockResult = Schema.Struct({
+  granted: Schema.Boolean,
+  renewed: Schema.Boolean,
+  queued: Schema.Boolean,
+  position: Schema.NullOr(Schema.Int),
+  resource: Schema.String,
+  expiresAt: Schema.NullOr(Schema.String),
+  hint: Schema.NullOr(Schema.String),
+  holder: Schema.NullOr(PtsBusLockHolder),
+});
+export type PtsAcquireLockResult = typeof PtsAcquireLockResult.Type;
+export const PtsReleaseLock = Schema.Struct({
+  resource,
+});
+export type PtsReleaseLock = typeof PtsReleaseLock.Type;
+export const PtsReleaseLockResult = Schema.Struct({
+  released: Schema.Boolean,
+  resource: Schema.String,
+  queued: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+});
+export type PtsReleaseLockResult = typeof PtsReleaseLockResult.Type;
+export const PtsRequestLockRelease = Schema.Struct({
+  resource,
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8000))),
+});
+export type PtsRequestLockRelease = typeof PtsRequestLockRelease.Type;
+export const PtsRequestLockReleaseResult = Schema.Struct({
+  outcome: Schema.Literals(["released", "notified_holder", "not_locked", "non_deliverable_holder"]),
+  resource: Schema.String,
+  holderAddress: Schema.NullOr(Schema.String),
+  holderAlive: Schema.NullOr(Schema.Boolean),
+  message: Schema.String,
+});
+export type PtsRequestLockReleaseResult = typeof PtsRequestLockReleaseResult.Type;
+
 export const PtsSwarmSettings = Schema.Struct({
+  resources: PtsResourceBudgetSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   language: settingsFields.language.pipe(Schema.withDecodingDefault(Effect.succeed("en" as const))),
   translate: translate.pipe(Schema.withDecodingDefault(Effect.succeed({} as const))),
   defaultScale: settingsFields.defaultScale.pipe(
@@ -325,6 +491,17 @@ export const PtsSwarmSettings = Schema.Struct({
 });
 export type PtsSwarmSettings = typeof PtsSwarmSettings.Type;
 export const PtsSettingsPatch = Schema.Struct({
+  resources: Schema.optionalKey(
+    Schema.Struct({
+      enforcementMode: Schema.optionalKey(resourceFields.enforcementMode),
+      maxRamPercent: Schema.optionalKey(resourceFields.maxRamPercent),
+      maxVramPercent: Schema.optionalKey(resourceFields.maxVramPercent),
+      maxCpuPercent: Schema.optionalKey(resourceFields.maxCpuPercent),
+      estimatedSessionRamMb: Schema.optionalKey(resourceFields.estimatedSessionRamMb),
+      estimatedLocalModelVramMb: Schema.optionalKey(resourceFields.estimatedLocalModelVramMb),
+      agentBusAddress: Schema.optionalKey(resourceFields.agentBusAddress),
+    }),
+  ),
   language: Schema.optionalKey(settingsFields.language),
   translate: Schema.optionalKey(
     Schema.Struct({

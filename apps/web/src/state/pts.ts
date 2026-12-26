@@ -56,6 +56,12 @@ const ptsProjectUsageAtomFamily = createEnvironmentRpcQueryAtomFamily(connection
   refreshIntervalMs: 30_000,
 });
 
+const ptsResourcesAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:pts:resources",
+  tag: WS_METHODS.ptsGetResources,
+  refreshIntervalMs: 5_000,
+});
+
 // Queries are cached by their exact input, so readers and refreshes both build it here.
 export const ptsBoardPostsAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
   ptsBoardPostsAtomFamily({ environmentId, input: { threadId } });
@@ -79,6 +85,9 @@ export const ptsCrossProjectMessagesAtom = (
   });
 export const ptsProjectUsageAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
   ptsProjectUsageAtomFamily({ environmentId, input: { projectId } });
+/** The machine's load, its session budget, and every agent-bus lock on it. */
+export const ptsResourcesAtom = (environmentId: EnvironmentId) =>
+  ptsResourcesAtomFamily({ environmentId, input: {} });
 
 const refreshItems = (
   { environmentId }: { readonly environmentId: EnvironmentId },
@@ -148,10 +157,44 @@ export const ptsPatchSettings = createEnvironmentRpcCommand(connectionAtomRuntim
   tag: WS_METHODS.ptsPatchSettings,
   scheduler,
   concurrency: { mode: "serial", key: ({ environmentId }) => `settings:${environmentId}` },
-  onSuccess: ({ environmentId }, registry) =>
-    awaitAtomResult(registry, ptsSettingsAtom(environmentId), { refresh: true }).pipe(
-      Effect.ignore,
+  onSuccess: ({ environmentId, input }, registry) =>
+    Effect.all(
+      [
+        awaitAtomResult(registry, ptsSettingsAtom(environmentId), { refresh: true }).pipe(
+          Effect.ignore,
+        ),
+        // The resources page edits the budget its snapshot carries.
+        input.resources === undefined
+          ? Effect.void
+          : awaitAtomResult(registry, ptsResourcesAtom(environmentId), { refresh: true }).pipe(
+              Effect.ignore,
+            ),
+      ],
+      { concurrency: "unbounded", discard: true },
     ),
+});
+
+const refreshResources = (
+  { environmentId }: { readonly environmentId: EnvironmentId },
+  registry: AtomRegistry.AtomRegistry,
+) => Effect.sync(() => registry.refresh(ptsResourcesAtom(environmentId)));
+
+export const ptsAcquireLock = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:acquire-lock",
+  tag: WS_METHODS.ptsAcquireLock,
+  onSuccess: refreshResources,
+});
+
+export const ptsReleaseLock = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:release-lock",
+  tag: WS_METHODS.ptsReleaseLock,
+  onSuccess: refreshResources,
+});
+
+export const ptsRequestLockRelease = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:request-lock-release",
+  tag: WS_METHODS.ptsRequestLockRelease,
+  onSuccess: refreshResources,
 });
 
 export const ptsSendCrossProjectMessage = createEnvironmentRpcCommand(connectionAtomRuntime, {

@@ -5,9 +5,18 @@ import * as Board from "./PtsBoardService.ts";
 import * as Items from "./PtsProjectItemService.ts";
 import * as Meta from "./PtsProjectMetaService.ts";
 import * as Settings from "./PtsSettingsService.ts";
+import * as Bus from "./PtsAgentBusService.ts";
+import * as Gpu from "./PtsGpuTelemetry.ts";
+import * as Resources from "./PtsResourceService.ts";
+
+export const layerResources = Resources.layer.pipe(
+  Layer.provide(Gpu.layer.pipe(Layer.provide(Gpu.layerProbe))),
+  Layer.provideMerge(Bus.layer.pipe(Layer.provide(Bus.layerTransport))),
+  Layer.provideMerge(Settings.layer),
+);
 
 export const layer = Layer.mergeAll(Board.layer, Items.layer, Chat.layer).pipe(
   Layer.provideMerge(Meta.layer),
-  Layer.provideMerge(Settings.layer),
+  Layer.provideMerge(layerResources),
   Layer.provide(Policy.layer),
 );

@@ -344,6 +344,8 @@ import { PtsProjectChatService } from "./pts/PtsProjectChatService.ts";
 import * as PtsMeta from "./pts/PtsProjectMetaService.ts";
 import * as PtsTranslation from "./pts/PtsPostTranslator.ts";
 import * as PtsSettings from "./pts/PtsSettingsService.ts";
+import * as PtsBus from "./pts/PtsAgentBusService.ts";
+import * as PtsResources from "./pts/PtsResourceService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -3512,6 +3514,8 @@ const layerWsRpc = (
         const ptsChat = yield* PtsProjectChatService;
         const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
         const ptsSettings = yield* PtsSettings.PtsSettingsService;
+        const ptsBus = yield* PtsBus.PtsAgentBusService;
+        const ptsResources = yield* PtsResources.PtsResourceService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -3776,6 +3780,10 @@ const layerWsRpc = (
           [WS_METHODS.ptsRecordDecision]: (input) => ptsItems.recordDecision(input),
           [WS_METHODS.ptsListItems]: (input) => ptsItems.listItems(input),
           [WS_METHODS.ptsGetSettings]: () => ptsSettings.get(),
+          [WS_METHODS.ptsGetResources]: () => ptsResources.getSnapshot(),
+          [WS_METHODS.ptsAcquireLock]: (input) => ptsBus.acquireLock(input),
+          [WS_METHODS.ptsReleaseLock]: (input) => ptsBus.releaseLock(input),
+          [WS_METHODS.ptsRequestLockRelease]: (input) => ptsBus.requestForceRelease(input),
           [WS_METHODS.ptsPatchSettings]: (input) => ptsSettings.patch(input),
           [WS_METHODS.issuesLinkedThreads]: (input) => threadIssues.linkedThreads(input),
           [WS_METHODS.issuesCreate]: (input) => issues.create(input),
@@ -5352,6 +5360,8 @@ export const layer = Layer.unwrap(
     const ptsChat = yield* PtsProjectChatService;
     const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
     const ptsSettings = yield* PtsSettings.PtsSettingsService;
+    const ptsBus = yield* PtsBus.PtsAgentBusService;
+    const ptsResources = yield* PtsResources.PtsResourceService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -5401,6 +5411,8 @@ export const layer = Layer.unwrap(
                   Layer.succeed(PtsProjectChatService, ptsChat),
                   Layer.succeed(PtsMeta.PtsProjectMetaService, ptsMeta),
                   Layer.succeed(PtsSettings.PtsSettingsService, ptsSettings),
+                  Layer.succeed(PtsBus.PtsAgentBusService, ptsBus),
+                  Layer.succeed(PtsResources.PtsResourceService, ptsResources),
                 ),
               ),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),

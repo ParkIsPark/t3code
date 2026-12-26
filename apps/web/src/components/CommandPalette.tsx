@@ -75,6 +75,7 @@ import {
   FolderPlusIcon,
   MessageSquareDashedIcon,
   LinkIcon,
+  LockIcon,
   MessageSquareIcon,
   PaletteIcon,
   RotateCcwIcon,
@@ -2140,6 +2141,17 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "usage.open",
     run: async () => {
       await navigate({ to: "/usage" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:resources",
+    searchTerms: ["resources", "locks", "lock", "agent-bus", "gpu", "vram", "ram", "budget"],
+    title: gt`Open resources and locks`,
+    icon: <LockIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/resources" });
     },
   });
 

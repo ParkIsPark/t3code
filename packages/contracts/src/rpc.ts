@@ -672,6 +672,10 @@ export const WS_METHODS = {
   ptsRestore: "pts.restore",
   ptsRecordDecision: "pts.recordDecision",
   ptsListItems: "pts.listItems",
+  ptsGetResources: "pts.getResources",
+  ptsAcquireLock: "pts.acquireLock",
+  ptsReleaseLock: "pts.releaseLock",
+  ptsRequestLockRelease: "pts.requestLockRelease",
   ptsGetSettings: "pts.getSettings",
   ptsPatchSettings: "pts.patchSettings",
   serverGetConfig: "server.getConfig",
@@ -946,6 +950,26 @@ const WsPtsRecordDecisionRpc = Rpc.make(WS_METHODS.ptsRecordDecision, {
 const WsPtsListItemsRpc = Rpc.make(WS_METHODS.ptsListItems, {
   payload: Pts.PtsListItems,
   success: Schema.Array(Pts.PtsProjectItem),
+  error: Pts.PtsError,
+});
+const WsPtsGetResourcesRpc = Rpc.make(WS_METHODS.ptsGetResources, {
+  payload: Schema.Struct({}),
+  success: Pts.PtsResourceSnapshot,
+  error: Pts.PtsError,
+});
+const WsPtsAcquireLockRpc = Rpc.make(WS_METHODS.ptsAcquireLock, {
+  payload: Pts.PtsAcquireLock,
+  success: Pts.PtsAcquireLockResult,
+  error: Pts.PtsError,
+});
+const WsPtsReleaseLockRpc = Rpc.make(WS_METHODS.ptsReleaseLock, {
+  payload: Pts.PtsReleaseLock,
+  success: Pts.PtsReleaseLockResult,
+  error: Pts.PtsError,
+});
+const WsPtsRequestLockReleaseRpc = Rpc.make(WS_METHODS.ptsRequestLockRelease, {
+  payload: Pts.PtsRequestLockRelease,
+  success: Pts.PtsRequestLockReleaseResult,
   error: Pts.PtsError,
 });
 const WsPtsGetSettingsRpc = Rpc.make(WS_METHODS.ptsGetSettings, {
@@ -2948,6 +2972,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsPtsRestoreRpc,
   WsPtsRecordDecisionRpc,
   WsPtsListItemsRpc,
+  WsPtsGetResourcesRpc,
+  WsPtsAcquireLockRpc,
+  WsPtsReleaseLockRpc,
+  WsPtsRequestLockReleaseRpc,
   WsPtsGetSettingsRpc,
   WsPtsPatchSettingsRpc,
   WsIssuesLinkedThreadsRpc,

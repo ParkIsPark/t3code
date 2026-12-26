@@ -16,6 +16,15 @@ it.effect("persists validated nested patches separately from upstream server set
       const settings = yield* Settings.PtsSettingsService;
       const defaults = yield* settings.get();
       assert.deepEqual(defaults, {
+        resources: {
+          enforcementMode: "observe",
+          maxRamPercent: 85,
+          maxVramPercent: 90,
+          maxCpuPercent: 90,
+          estimatedSessionRamMb: 1024,
+          estimatedLocalModelVramMb: 8192,
+          agentBusAddress: "codex:t3code-ui",
+        },
         language: "en",
         defaultScale: "auto",
         maxWorking: 4,
@@ -37,8 +46,28 @@ it.effect("persists validated nested patches separately from upstream server set
         yield* fs.writeFileString(path.join(config.stateDir, "pts-settings.json"), invalid);
         assert.deepEqual(yield* settings.get(), defaults);
       }
-      yield* settings.patch({ translate: { model: "local" } });
+      yield* fs.writeFileString(
+        path.join(config.stateDir, "pts-settings.json"),
+        '{"maxWorking":7}',
+      );
+      assert.deepEqual(yield* settings.get(), { ...defaults, maxWorking: 7 });
+      yield* settings.patch({ translate: { model: "local" }, resources: { maxRamPercent: 80 } });
+      yield* settings.patch({ resources: { enforcementMode: "block" } });
+      assert.equal(
+        (yield* Effect.flip(settings.patch({ resources: { agentBusAddress: "bus:generate" } })))
+          ._tag,
+        "PtsError",
+      );
+      assert.equal(
+        (yield* Effect.flip(settings.patch({ resources: { maxRamPercent: 96 } })))._tag,
+        "PtsError",
+      );
       const saved = yield* settings.patch({ translate: { when: "off" }, maxWorking: 6 });
+      assert.deepEqual(saved.resources, {
+        ...defaults.resources,
+        maxRamPercent: 80,
+        enforcementMode: "block",
+      });
       assert.deepEqual(saved.translate, { ...defaults.translate, model: "local", when: "off" });
       assert.equal((yield* Effect.flip(settings.patch({ maxWorking: 9 })))._tag, "PtsError");
       return saved;

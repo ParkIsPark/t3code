@@ -36,6 +36,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { CheckSessionResourceBudget } from "../pts/ProjectRuntimePolicy.ts";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -1652,6 +1653,47 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect("checks the resource budget only for cold starts and can retry after a block", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let checks = 0;
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-budget");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const failure = yield* Effect.flip(open);
+      assert.instanceOf(failure, ProviderSessionManager.ProviderSessionOpenError);
+      assert.instanceOf(failure.cause, ProviderAdapter.ProviderAdapterOpenSessionError);
+      assert.include(String(failure.cause.cause), "Projected RAM");
+      assert.equal((yield* Ref.get(state)).openCount, 0);
+      const runtime = yield* open;
+      assert.strictEqual(yield* open, runtime);
+      assert.equal(checks, 2);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+    }).pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60000 })),
+      Effect.provideService(CheckSessionResourceBudget, (input) =>
+        Effect.sync(() => {
+          assert.equal(input.threadId, "thread-budget");
+          assert.equal(input.driver, CODEX_DRIVER);
+          assert.equal(input.model, modelSelection.model);
+          return { allowed: ++checks === 2, warnings: ["Projected RAM exceeds limit."] };
+        }),
+      ),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
