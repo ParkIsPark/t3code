@@ -1,3 +1,5 @@
+import { PtsProjectChatService } from "../../../pts/PtsProjectChatService.ts";
+import * as Option from "effect/Option";
 import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -73,6 +75,7 @@ export function resolveAttachmentReferences(
 export const layer = McpToolAccess.toLayer(
   AttachmentToolkit,
   Effect.gen(function* () {
+    const chat = Option.getOrUndefined(yield* Effect.serviceOption(PtsProjectChatService));
     const sendToThread = yield* ThreadMessageIntake.makeAttachmentSender;
     const assetSigner = yield* AssetSigner.AssetSigner;
     const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
@@ -142,7 +145,7 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
-            const result = yield* sendToThread({
+            const dispatch = sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
@@ -178,6 +181,34 @@ export const layer = McpToolAccess.toLayer(
                 }
               }),
             );
+            const result = yield* chat
+              ? chat
+                  .withAgentSend(
+                    {
+                      source: caller,
+                      linked: scope.client?.linked === true,
+                      linkedSender: scope.client?.senderThread,
+                      targetProjectId: projection.thread.projectId,
+                      targetThreadId: projection.thread.id,
+                      messageId,
+                      message: input.message ?? "",
+                      commandId,
+                      retryable: input.clientRequestId !== undefined,
+                    },
+                    dispatch,
+                  )
+                  .pipe(
+                    Effect.catchTags({
+                      PtsError: (error) =>
+                        Effect.fail(
+                          new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message: error.message,
+                          }),
+                        ),
+                    }),
+                  )
+              : dispatch;
             return {
               threadId: projection.thread.id,
               messageId,

@@ -2,11 +2,14 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { setLocale } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { DEFAULT_LOCALE } from "../i18n/locales";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -81,6 +84,10 @@ vi.mock(import("../state/projects"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/pts"), async (original) => ({
+  ...(await original()),
+  ptsProjectMetaAtom: (() => projectMetaAtom) as never,
+}));
 vi.mock(import("../hooks/useSettings"), async (original) => ({
   ...(await original()),
   subscribeClientSettings: ((listener: () => void) => {
@@ -105,11 +112,17 @@ vi.mock(import("../threadNotifications"), async (original) => ({
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
+// Nothing here renders, so the browser's own language would otherwise title the alerts.
+await setLocale(DEFAULT_LOCALE);
+
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
+const savedMetaAtom = Atom.make<AsyncResult.AsyncResult<unknown>>(AsyncResult.initial(true));
+// Derived, so the service refreshing it reads the saved value again.
+const projectMetaAtom = Atom.make((get) => get(savedMetaAtom));
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
     id,
@@ -491,6 +504,28 @@ it("stays quiet for finished turns but still alerts approvals when only notifyin
   expect(TestNotification.sent[0]?.title).toBe("Approval needed");
   expect(state.sound).toHaveBeenCalledTimes(1);
   expect(state.sound).toHaveBeenCalledWith("input", expect.any(Function));
+});
+
+it("follows the project's notification settings once they load, and never waits on them", async () => {
+  await using app = setup();
+  app.start();
+  const finished = (turnId: string, completedAt: string) =>
+    shell({ latestTurn: { turnId, state: "completed", completedAt } });
+  state.shells.set("one", finished("turn", "2026-09-13T07:05:00.000Z"));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+
+  registry.set(
+    savedMetaAtom,
+    AsyncResult.success({
+      coordinatorThreadId: null,
+      options: { notifications: { project: "all", coordinator: "all", threads: "approval" } },
+    }),
+  );
+  state.shells.set("one", shell());
+  state.shells.set("one", finished("turn-2", "2026-09-13T07:10:00.000Z"));
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(TestNotification.sent[1]?.title).toBe("Approval needed");
 });
 
 it("clears the macOS badge on focus without withdrawing the clickable banner", async () => {

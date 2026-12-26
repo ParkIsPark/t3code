@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { ModelSelection } from "./modelSelection.ts";
-import { MessageId, ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
+import { EnvironmentId, MessageId, ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
 
 export const PtsBoardPostKind = Schema.Literals([
   "spawn",
@@ -191,6 +191,9 @@ export const PtsCrossProjectMessage = Schema.Struct({
   targetThreadId: ThreadId,
   messageId: MessageId,
   sourceProjectId: Schema.NullOr(ProjectId),
+  sourceEnvironmentId: Schema.NullOr(EnvironmentId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   sourceProjectTitle: Schema.String,
   sourceThreadId: ThreadId,
   sourceThreadTitle: Schema.String,
@@ -273,9 +276,22 @@ const translationFields = {
   targets: Schema.Array(Schema.Literals(["board", "activity"])),
   keepKoreanArtifacts: Schema.Boolean,
 };
+export const PtsWorkScale = Schema.Literals(["auto", "single", "swarm"]);
+export type PtsWorkScale = typeof PtsWorkScale.Type;
+export const PtsGetThreadScale = Schema.Struct({ threadId: ThreadId });
+export const PtsThreadScale = Schema.Struct({ threadId: ThreadId, scale: PtsWorkScale });
+export type PtsThreadScale = typeof PtsThreadScale.Type;
+export const PtsSetThreadScale = PtsThreadScale;
+export const PtsLockSummary = Schema.Struct({
+  status: Schema.Literals(["connected", "offline", "unavailable"]),
+  activeLockCount: Schema.Int,
+  lockResources: Schema.Array(Schema.String),
+  overBudget: Schema.Boolean,
+});
+export type PtsLockSummary = typeof PtsLockSummary.Type;
 const settingsFields = {
   language: Schema.Literals(["en", "user"]),
-  defaultScale: Schema.Literals(["auto", "single", "swarm"]),
+  defaultScale: PtsWorkScale,
   maxWorking: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8 })),
   retireAfterMinutes: Schema.Literals([5, 10, 30]),
   pingPongLimit: Schema.Literals([2, 3, 5]),
@@ -309,7 +325,6 @@ const resourceFields = {
   maxCpuPercent: intRange(20, 100),
   estimatedSessionRamMb: intRange(128, 16384),
   estimatedLocalModelVramMb: intRange(512, 49152),
-  agentBusAddress: PtsAgentBusAddress,
 };
 const optionalMetricStatus = Schema.Literals(["ok", "warn", "exceeded", "unavailable"]);
 const resource = Schema.NonEmptyString.check(Schema.isMaxLength(64));
@@ -327,9 +342,6 @@ export const PtsResourceBudgetSettings = Schema.Struct({
   ),
   estimatedLocalModelVramMb: resourceFields.estimatedLocalModelVramMb.pipe(
     Schema.withDecodingDefault(Effect.succeed(8192)),
-  ),
-  agentBusAddress: resourceFields.agentBusAddress.pipe(
-    Schema.withDecodingDefault(Effect.succeed("codex:t3code-ui")),
   ),
 });
 export type PtsResourceBudgetSettings = typeof PtsResourceBudgetSettings.Type;
@@ -499,7 +511,6 @@ export const PtsSettingsPatch = Schema.Struct({
       maxCpuPercent: Schema.optionalKey(resourceFields.maxCpuPercent),
       estimatedSessionRamMb: Schema.optionalKey(resourceFields.estimatedSessionRamMb),
       estimatedLocalModelVramMb: Schema.optionalKey(resourceFields.estimatedLocalModelVramMb),
-      agentBusAddress: Schema.optionalKey(resourceFields.agentBusAddress),
     }),
   ),
   language: Schema.optionalKey(settingsFields.language),

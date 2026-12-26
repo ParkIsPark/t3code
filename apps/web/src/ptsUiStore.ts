@@ -22,7 +22,7 @@ const PersistedPtsUi = Schema.Struct({
   threadSubViewByKey: Schema.Record(Schema.String, ThreadSubView),
   swarmTabByKey: Schema.Record(Schema.String, SwarmTab),
   // Optional: state saved before this field existed must still load.
-  threadScaleByKey: Schema.optionalKey(Schema.Record(Schema.String, ThreadScale)),
+  draftScaleByThreadId: Schema.optionalKey(Schema.Record(Schema.String, ThreadScale)),
 });
 const decodePersisted = Schema.decodeUnknownOption(PersistedPtsUi);
 
@@ -46,8 +46,11 @@ interface PtsUiState {
   readonly threadSubViewByKey: Readonly<Record<string, PtsThreadSubView>>;
   /** By scoped thread key; "overview" when unset. */
   readonly swarmTabByKey: Readonly<Record<string, PtsSwarmTab>>;
-  /** By scoped thread key; the machine's default scale when unset. */
-  readonly threadScaleByKey: Readonly<Record<string, PtsThreadScale>>;
+  /**
+   * Picked in a draft, by the thread id it will start with, which survives a move to another
+   * machine. The server keeps it once the thread starts; see `startWithDraftScale`.
+   */
+  readonly draftScaleByThreadId: Readonly<Record<string, PtsThreadScale>>;
   /** The post a board scrolls to next; `nonce` tells a repeated request from a handled one. */
   readonly highlightSeq: {
     readonly threadId: ThreadId;
@@ -59,7 +62,7 @@ interface PtsUiState {
   readonly setOpenThread: (projectKey: string, threadId: ThreadId | null) => void;
   readonly setThreadSubView: (threadKey: string, view: PtsThreadSubView) => void;
   readonly setSwarmTab: (threadKey: string, tab: PtsSwarmTab) => void;
-  readonly setThreadScale: (threadKey: string, scale: PtsThreadScale) => void;
+  readonly setDraftScale: (threadId: ThreadId, scale: PtsThreadScale | null) => void;
   /** Switches the thread's swarm to its board and scrolls to `seq`. */
   readonly revealSeq: (threadKey: string, threadId: ThreadId, seq: number) => void;
   readonly settleHighlight: (nonce: number) => void;
@@ -75,7 +78,7 @@ export const usePtsUiStore = create<PtsUiState>()(
       openThreadByProjectKey: {},
       threadSubViewByKey: {},
       swarmTabByKey: {},
-      threadScaleByKey: {},
+      draftScaleByThreadId: {},
       highlightSeq: null,
       openDocument: null,
       setBoardShowKorean: (boardShowKorean) => set({ boardShowKorean }),
@@ -89,8 +92,13 @@ export const usePtsUiStore = create<PtsUiState>()(
         })),
       setSwarmTab: (threadKey, tab) =>
         set((state) => ({ swarmTabByKey: { ...state.swarmTabByKey, [threadKey]: tab } })),
-      setThreadScale: (threadKey, scale) =>
-        set((state) => ({ threadScaleByKey: { ...state.threadScaleByKey, [threadKey]: scale } })),
+      setDraftScale: (threadId, scale) =>
+        set((state) => {
+          const { [threadId]: _, ...others } = state.draftScaleByThreadId;
+          return {
+            draftScaleByThreadId: scale === null ? others : { ...others, [threadId]: scale },
+          };
+        }),
       revealSeq: (threadKey, threadId, seq) => {
         lastHighlightNonce += 1;
         const highlightSeq = { threadId, seq, nonce: lastHighlightNonce };
@@ -113,13 +121,13 @@ export const usePtsUiStore = create<PtsUiState>()(
         openThreadByProjectKey,
         threadSubViewByKey,
         swarmTabByKey,
-        threadScaleByKey,
+        draftScaleByThreadId,
       }) => ({
         boardShowKorean,
         openThreadByProjectKey,
         threadSubViewByKey,
         swarmTabByKey,
-        threadScaleByKey,
+        draftScaleByThreadId,
       }),
       merge: (persisted, current) => ({
         ...current,

@@ -516,16 +516,18 @@ function NotificationsTab({ options, canEdit, change }: OptionsProps) {
     label: gt({ context: "notification level" })`Everything`,
   } as const;
   const off = { value: "off", label: gt({ context: "notification level" })`Off` } as const;
-  const levels = [
-    everything,
-    { value: "mentions", label: gt({ context: "notification level" })`Mentions only` } as const,
-    off,
-  ];
+  const attentionNeeded = gt({ context: "notification level" })`Attention needed`;
+  const levels = [everything, { value: "mentions", label: attentionNeeded } as const, off];
   return (
     <SettingsSection title={<T>Notifications</T>} hideTitle>
       <SettingsRow
         title={<T context="notifications about the whole project">Project</T>}
-        description={<T>Swarms that start or finish, and items added to the board.</T>}
+        description={
+          <T>
+            Limits the alerts from every thread in this project. "Attention needed" sends one only
+            when a thread needs input or approval, fails, or hits a usage limit.
+          </T>
+        }
         control={
           <PtsChoiceSelect
             label={gt`Project notifications`}
@@ -538,7 +540,7 @@ function NotificationsTab({ options, canEdit, change }: OptionsProps) {
       />
       <SettingsRow
         title={<T context="notifications from the project's lead agent">Coordinator</T>}
-        description={<T>Messages from the project's coordinator.</T>}
+        description={<T>Alerts from the project's coordinator.</T>}
         control={
           <PtsChoiceSelect
             label={gt`Coordinator notifications`}
@@ -551,19 +553,12 @@ function NotificationsTab({ options, canEdit, change }: OptionsProps) {
       />
       <SettingsRow
         title={<T context="notifications from the project's threads">Threads</T>}
-        description={<T>The project's other threads.</T>}
+        description={<T>Alerts from the project's other threads.</T>}
         control={
           <PtsChoiceSelect
             label={gt`Thread notifications`}
             value={options.notifications.threads}
-            choices={[
-              {
-                value: "approval",
-                label: gt({ context: "notification level" })`When approval is needed`,
-              },
-              everything,
-              off,
-            ]}
+            choices={[{ value: "approval", label: attentionNeeded }, everything, off]}
             disabled={!canEdit}
             onChange={(threads) => change({ notifications: { threads } })}
           />

@@ -1,13 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import {
-  PtsAgentBusAddress,
-  type PtsGpuProcess,
-  type PtsResourceBudgetSettings,
-  type PtsResourceSnapshot,
+import type {
+  PtsGpuProcess,
+  PtsResourceBudgetSettings,
+  PtsResourceSnapshot,
 } from "@t3tools/contracts/pts";
 import { formatPercent } from "@t3tools/shared/usageFormat";
-import * as Schema from "effect/Schema";
 import { part, plural, T, useGT, useLocale } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import { type CSSProperties, type ReactNode, useState } from "react";
@@ -20,7 +18,6 @@ import { commitNumberFieldOnEnter } from "../settings/commitNumberFieldOnEnter";
 import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
-import { DraftInput } from "../ui/draft-input";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { PtsChoiceSelect } from "./PtsSettingControls";
 import { type MetricTone, metricTone, previewBudget } from "./resourceBudget";
@@ -31,14 +28,13 @@ type BudgetPatch = Partial<PtsResourceBudgetSettings>;
 
 const SHOWN_PROCESSES = 5;
 const NO_GROUPING: Intl.NumberFormatOptions = { useGrouping: false };
-const isBusAddress = Schema.is(PtsAgentBusAddress);
 const formatMb = (mb: number) => formatBytes(mb * 1024 * 1024);
 const mergeBudget = (settings: PtsResourceBudgetSettings, patch: BudgetPatch) => ({
   ...settings,
   ...patch,
 });
 
-/** The machine's load against its session budget, and the limits that make up that budget. */
+/** The machine's load against its resource budget, and the limits that make up that budget. */
 export function PtsResourceBudget(props: {
   readonly environmentId: EnvironmentId;
   readonly snapshot: PtsResourceSnapshot;
@@ -100,13 +96,20 @@ function BudgetWarning(props: {
   if (!budget.ramOver && !budget.vramOver && !budget.cpuOver) return null;
   return (
     // Its figures move with every sample, so it is not announced as an alert each time.
-    <Alert variant={budget.blocksNewSession ? "error" : "warning"} role="note">
+    <Alert
+      variant={budget.blocksNewSession || budget.blocksLocalModel ? "error" : "warning"}
+      role="note"
+    >
       <TriangleAlertIcon />
       <AlertTitle>
-        {budget.blocksNewSession ? (
+        {budget.blocksNewSession && budget.blocksLocalModel ? (
+          <T>New sessions and local models are blocked until memory frees up</T>
+        ) : budget.blocksNewSession ? (
           <T>New sessions are blocked until memory frees up</T>
+        ) : budget.blocksLocalModel ? (
+          <T>Local models are blocked until GPU memory frees up</T>
         ) : (
-          <T>Over the session budget</T>
+          <T>Over the resource budget</T>
         )}
       </AlertTitle>
       <AlertDescription>
@@ -118,7 +121,7 @@ function BudgetWarning(props: {
           ) : null}
           {budget.vramOver ? (
             <li>
-              {gt`GPU memory is at ${{ used: percent(snapshot.gpu.vramPercent ?? 0) }}, over the ${{ limit: settings.maxVramPercent }}% limit.`}
+              {gt`One more local model would bring GPU memory to ${{ projected: percent(budget.projectedVramPercent ?? 0) }}, over the ${{ limit: settings.maxVramPercent }}% limit.`}
             </li>
           ) : null}
           {budget.cpuOver ? (
@@ -333,31 +336,29 @@ function BudgetSettings(props: {
 }) {
   const { settings, managed, onPreview, onCommit } = props;
   const gt = useGT();
-  const [rejectedAddress, setRejectedAddress] = useState<string | null>(null);
   const mode = gt`When over budget`;
-  const address = gt`agent-bus address`;
   return (
     <SettingsSection
-      title={<T>Session budget</T>}
+      title={<T>Resource budget</T>}
       description={
         <T>
-          These limits are checked, not enforced by the operating system. Only projected RAM can
-          hold back a new session, before it starts. GPU memory and CPU over their limits are
-          reported, and running sessions are never stopped.
+          Checked before each launch: projected RAM for a new session, and projected GPU memory for
+          a local GPU model, including one that translates the board. CPU is only reported, and
+          nothing already running is stopped.
         </T>
       }
     >
       <SettingsRow
         title={mode}
         managed={managed}
-        description={gt`Observe only records a warning. Block new sessions stops one before it starts.`}
+        description={gt`Observe only records a warning. Block launches stops a session or a local GPU model before it starts.`}
         control={
           <PtsChoiceSelect
             label={mode}
             value={settings.enforcementMode}
             choices={[
               { value: "observe", label: gt`Observe only` },
-              { value: "block", label: gt`Block new sessions` },
+              { value: "block", label: gt`Block launches` },
             ]}
             onChange={(enforcementMode) => onCommit({ enforcementMode })}
           />
@@ -401,38 +402,12 @@ function BudgetSettings(props: {
       />
       <MegabytesRow
         title={gt`GPU memory for one local model`}
-        description={gt`Used for the estimate above. It does not hold back a launch.`}
+        description={gt`How much a local GPU model is expected to use. T3 Code also takes the gpu:pjg lock while one runs.`}
         managed={managed}
         value={settings.estimatedLocalModelVramMb}
         min={512}
         max={49152}
         onCommit={(estimatedLocalModelVramMb) => onCommit({ estimatedLocalModelVramMb })}
-      />
-      <SettingsRow
-        title={address}
-        managed={managed}
-        description={gt`The name T3 Code takes locks under. Locks it already holds stay with the old address.`}
-        status={
-          rejectedAddress === null ? undefined : (
-            <span role="alert">
-              {gt`${{ address: rejectedAddress }} was not saved. Use a form like codex:my-app.`}
-            </span>
-          )
-        }
-        control={
-          <DraftInput
-            size="sm"
-            font="mono"
-            aria-label={address}
-            value={settings.agentBusAddress}
-            onCommit={(next) => {
-              const agentBusAddress = next.trim();
-              const valid = isBusAddress(agentBusAddress);
-              setRejectedAddress(valid ? null : agentBusAddress);
-              if (valid) onCommit({ agentBusAddress });
-            }}
-          />
-        }
       />
     </SettingsSection>
   );

@@ -2,6 +2,7 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type { PtsProjectNotifications } from "@t3tools/contracts/pts";
 
 export type ThreadNotificationKind = "input" | "completion";
 
@@ -16,6 +17,21 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
+}
+
+/**
+ * Whether a project's own notification settings let one through. The project level caps its
+ * threads. No thread event is a mention, so "mentions" means the thread needs the user, as
+ * "approval" does.
+ */
+export function projectAllowsNotification(
+  levels: PtsProjectNotifications,
+  isCoordinator: boolean,
+  kind: ThreadNotificationKind,
+): boolean {
+  return [levels.project, isCoordinator ? levels.coordinator : levels.threads].every(
+    (level) => level === "all" || (level !== "off" && kind === "input"),
+  );
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */

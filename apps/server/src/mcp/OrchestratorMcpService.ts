@@ -1,3 +1,4 @@
+import { PtsProjectMetaService } from "../pts/PtsProjectMetaService.ts";
 import { PtsProjectChatService } from "../pts/PtsProjectChatService.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
@@ -1700,6 +1701,7 @@ const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
+  const ptsMeta = Option.getOrUndefined(yield* Effect.serviceOption(PtsProjectMetaService));
   const ptsChat = Option.getOrUndefined(yield* Effect.serviceOption(PtsProjectChatService));
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
@@ -3523,6 +3525,15 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      const isolation =
+        input.isolation ??
+        (ptsMeta &&
+        !isRetryOfAcceptedDelegation &&
+        (yield* ptsMeta
+          .resolveWorktreeMode(parent.thread.projectId)
+          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)))) === "branch"
+          ? "worktree"
+          : "shared");
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
@@ -3546,7 +3557,7 @@ const make = Effect.gen(function* () {
           : { repositories };
       });
       if (
-        input.isolation === "worktree" &&
+        isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
       ) {
@@ -3558,7 +3569,7 @@ const make = Effect.gen(function* () {
           baseRef: parent.thread.branch ?? "HEAD",
           ...repositories,
         };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+      } else if (isolation === "worktree" && !isRetryOfAcceptedDelegation) {
         const project = yield* requireProject(parent.thread.projectId);
         const base = yield* gitDriver
           .resolveCommit({
@@ -4546,32 +4557,21 @@ const make = Effect.gen(function* () {
           ...(result.read === undefined ? {} : { read: result.read }),
         } satisfies OrchestratorMcpThreadSendResult;
       });
-      if (!parent || parent.thread.projectId === target.thread.projectId || !ptsChat)
-        return yield* dispatch;
-      const source = parent.thread;
-      const targetProjectId = target.thread.projectId;
+      if (!ptsChat) return yield* dispatch;
       return yield* ptsChat
-        .withPair(
-          source.projectId,
-          targetProjectId,
-          Effect.gen(function* () {
-            yield* ptsChat.checkCrossProjectSendAllowed({
-              sourceProjectId: source.projectId,
-              targetProjectId,
-              createdBy: "agent",
-              messageId,
-            });
-            const result = yield* dispatch;
-            yield* ptsChat.recordCrossProjectMessage({
-              source,
-              targetProjectId,
-              targetThreadId: input.threadId,
-              messageId,
-              createdBy: "agent",
-              message: input.message,
-            });
-            return result;
-          }),
+        .withAgentSend(
+          {
+            source: parent?.thread,
+            linked: scope.client?.linked === true,
+            linkedSender: scope.client?.senderThread,
+            targetProjectId: target.thread.projectId,
+            targetThreadId: input.threadId,
+            messageId,
+            message: input.message,
+            commandId: stableCommandId({ scope, requestKey: key, operation: "thread-send" }),
+            retryable: input.clientRequestId !== undefined,
+          },
+          dispatch,
         )
         .pipe(
           Effect.catchTags({

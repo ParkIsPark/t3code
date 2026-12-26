@@ -11,12 +11,15 @@ import * as Resources from "./PtsResourceService.ts";
 
 export const layerResources = Resources.layer.pipe(
   Layer.provide(Gpu.layer.pipe(Layer.provide(Gpu.layerProbe))),
-  Layer.provideMerge(Bus.layer.pipe(Layer.provide(Bus.layerTransport))),
+  Layer.provideMerge(
+    Bus.layer.pipe(Layer.provide(Layer.merge(Bus.layerTransport, Bus.layerIdentity))),
+  ),
   Layer.provideMerge(Settings.layer),
 );
 
 export const layer = Layer.mergeAll(Board.layer, Items.layer, Chat.layer).pipe(
   Layer.provideMerge(Meta.layer),
+  Layer.provideMerge(Policy.layerTurnContext),
   Layer.provideMerge(layerResources),
-  Layer.provide(Policy.layer),
+  Layer.provideMerge(Policy.layer),
 );

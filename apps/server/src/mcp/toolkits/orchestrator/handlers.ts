@@ -1,6 +1,8 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { PtsProjectChatService } from "../../../pts/PtsProjectChatService.ts";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -237,6 +239,19 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
+        const chat = yield* Effect.serviceOption(PtsProjectChatService);
+        if (scope.thread && Option.isSome(chat)) {
+          // Delivery already succeeded. Preserve the delegation follow-up even if the local record fails.
+          yield* chat.value
+            .recordLinkedOutbound({
+              localThreadId: scope.thread.threadId,
+              environmentId,
+              targetThreadId: sent.threadId,
+              messageId: sent.messageId,
+              message: input.message,
+            })
+            .pipe(Effect.catch(() => Effect.logWarning("Could not record a linked thread send.")));
+        }
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
   ),

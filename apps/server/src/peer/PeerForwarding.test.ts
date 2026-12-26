@@ -55,6 +55,9 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as PtsChat from "../pts/PtsProjectChatService.ts";
+import * as PtsMeta from "../pts/PtsProjectMetaService.ts";
+import * as PtsSettings from "../pts/PtsSettingsService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -553,10 +556,17 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerNamedProjectsRoot),
     Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+    Layer.provide(
+      PtsChat.layer.pipe(
+        Layer.provide(PtsMeta.layer),
+        Layer.provide(PtsSettings.layer),
+        Layer.provide(layerLaptopCore),
+      ),
+    ),
     Layer.provide(seedLaptopThreads),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
-    Layer.provide(layerLaptopCore),
+    Layer.provideMerge(layerLaptopCore),
     Layer.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
         Layer.provide(NodeServices.layer),
@@ -608,6 +618,7 @@ const makeLaptop = Effect.gen(function* () {
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
   return {
+    sql: Context.get(here, SqlClient.SqlClient),
     links: Context.get(linking, PeerLinks.PeerLinks),
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     call,
@@ -698,6 +709,15 @@ it.effect("an agent here works on a linked environment's threads within its own 
       });
       expect(sent.isError).toBe(false);
       expect(sent.structuredContent).toMatchObject({ threadId: boxThread, delivery: "started" });
+      expect(
+        yield* a.sql`SELECT target_project_id,source_thread_id,message_id FROM pts_cross_project_messages`,
+      ).toEqual([
+        {
+          target_project_id: "linked:" + box.environmentId + ":" + boxThread,
+          source_thread_id: "thread:laptop-full",
+          message_id: (yield* Ref.get(seen)).sends[0]?.messageId,
+        },
+      ]);
       // The box records which thread here sent it.
       expect((yield* Ref.get(seen)).sends[0]?.linkedSender).toEqual({
         environmentId: laptop.environmentId,
@@ -713,6 +733,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
         message: "Change course.",
       });
       expect(failureOf(planned)).toMatchObject({ code: "interaction_mode_escalation_denied" });
+      expect(yield* a.sql`SELECT 1 FROM pts_cross_project_messages`).toHaveLength(1);
       expect((yield* Ref.get(seen)).sends).toHaveLength(1);
 
       // stop=true stops the thread there as its Stop button does: the whole

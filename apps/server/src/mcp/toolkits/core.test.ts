@@ -1,3 +1,5 @@
+import * as Pts from "../../pts/layer.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -1161,6 +1163,16 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     };
     const send = (args: Record<string, unknown>, caller = clientScope("full-access")) =>
       call("t3_thread_send_attachments", args, caller);
+    const sql = yield* SqlClient.SqlClient;
+    const targetProject = McpToolAccessTestkit.liveThreadShell(threadId).projectId;
+    yield* sql`INSERT INTO pts_projects(project_id,paused_at) VALUES(${targetProject},'now')`;
+    const linked = clientScope("full-access");
+    expect(
+      declaredFailure(
+        yield* send(input, { ...linked, client: { ...linked.client!, linked: true } }),
+      ),
+    ).toMatchObject({ message: "Target project is paused." });
+    yield* sql`DELETE FROM pts_projects WHERE project_id=${targetProject}`;
     const [original, concurrent] = yield* Effect.all([send(input), send(input)], {
       concurrency: 2,
     });
@@ -1215,7 +1227,18 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       false,
     );
     expect((yield* send({ ...fresh, clientRequestId: "next" })).isError).toBe(false);
-    expect((yield* send(fresh)).isError).toBe(false);
+    const senderThread = {
+      environmentId: EnvironmentId.make("peer"),
+      threadId: ThreadId.make("remote-thread"),
+      title: "Linked",
+    };
+    expect(
+      (yield* send(fresh, { ...linked, client: { ...linked.client!, linked: true, senderThread } }))
+        .isError,
+    ).toBe(false);
+    expect(
+      yield* sql`SELECT source_project_id FROM pts_cross_project_messages WHERE sender_provider_instance_id='linked'`,
+    ).toEqual([{ source_project_id: "linked:peer:" + senderThread.threadId }]);
     expect((yield* send(fresh)).isError).toBe(false);
     const after = yield* threads.getThreadRecords(threadId, ["messages"]);
     expect(after.messages.filter((message) => message.createdBy === "agent")).toHaveLength(5);
@@ -1255,6 +1278,7 @@ it.effect("replays an attachment send after the client loses the reply", () => {
       McpHttpServer.layerAttachmentToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(AssetSigner.layer),
+        Layer.provide(Pts.layer),
         Layer.provideMerge(
           layerCoreSupport({
             seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null })],

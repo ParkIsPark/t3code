@@ -42,6 +42,9 @@ export class HostResources extends Context.Service<
   HostResources,
   {
     readonly read: Effect.Effect<HostResourcesSnapshot>;
+    readonly readMemory?: Effect.Effect<
+      Pick<HostResourcesSnapshot, "availableMemoryBytes" | "totalMemoryBytes">
+    >;
     /** Changes only; samples while someone listens. */
     readonly pressure: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
@@ -1327,42 +1330,8 @@ const make = Effect.fn("makeHostResources")(function* () {
     } satisfies HostPressure;
   });
 
-  const sample = Effect.fn("HostResources.sample")(function* () {
+  const readMemory = Effect.gen(function* () {
     const cgroup = yield* serverCgroup;
-    const lastCpu = yield* Ref.get(lastSnapshotCpu);
-    let cpu = yield* readServerCpu(cgroup);
-    let previousCpu = lastCpu ?? cpu;
-    // Averaging since the last snapshot counts the bursts a 200 ms look would miss.
-    if (lastCpu?.quota !== cpu.quota || cpuIdleBetween(lastCpu, cpu) === null) {
-      previousCpu = cpu;
-      yield* Effect.sleep("200 millis");
-      cpu = yield* readServerCpu(cgroup);
-    }
-    const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
-    const totalDelta = cpu.total - previousCpu.total;
-    const idleDelta = cpu.idle - previousCpu.idle;
-    let cpuCount = cpu.count;
-    const hostUtilization =
-      previousCpu.count === cpu.count && totalDelta > 0 && idleDelta >= 0
-        ? Math.min(1, Math.max(0, 1 - idleDelta / totalDelta))
-        : null;
-    let cpuUtilization = hostUtilization;
-    if (cpu.quota !== null) {
-      const capacity = Math.min(cpu.quota, cpu.count);
-      cpuCount = Math.max(1, Math.floor(capacity));
-      const cgroupIdle =
-        previousCpu.usage !== null && cpu.usage !== null && elapsedMicros > 0
-          ? capacity - (cpu.usage - previousCpu.usage) / elapsedMicros
-          : null;
-      // Agents can run in sibling cgroups (agentScope.ts), so a busy host still counts.
-      const hostIdle = hostUtilization === null ? null : cpu.count * (1 - hostUtilization);
-      const idle =
-        cgroupIdle === null || hostIdle === null
-          ? (cgroupIdle ?? hostIdle)
-          : Math.min(cgroupIdle, hostIdle);
-      cpuUtilization = idle === null ? null : Math.min(1, Math.max(0, 1 - idle / capacity));
-    }
-
     let totalMemoryBytes = probes.totalmem();
     // On Windows libuv returns GlobalMemoryStatusEx.ullAvailPhys, including standby memory.
     let availableMemoryBytes = probes.freemem();
@@ -1402,14 +1371,55 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
+    return {
+      availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
+      totalMemoryBytes,
+    };
+  });
+  const sample = Effect.fn("HostResources.sample")(function* () {
+    const cgroup = yield* serverCgroup;
+    const lastCpu = yield* Ref.get(lastSnapshotCpu);
+    let cpu = yield* readServerCpu(cgroup);
+    let previousCpu = lastCpu ?? cpu;
+    // Averaging since the last snapshot counts the bursts a 200 ms look would miss.
+    if (lastCpu?.quota !== cpu.quota || cpuIdleBetween(lastCpu, cpu) === null) {
+      previousCpu = cpu;
+      yield* Effect.sleep("200 millis");
+      cpu = yield* readServerCpu(cgroup);
+    }
+    const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
+    const totalDelta = cpu.total - previousCpu.total;
+    const idleDelta = cpu.idle - previousCpu.idle;
+    let cpuCount = cpu.count;
+    const hostUtilization =
+      previousCpu.count === cpu.count && totalDelta > 0 && idleDelta >= 0
+        ? Math.min(1, Math.max(0, 1 - idleDelta / totalDelta))
+        : null;
+    let cpuUtilization = hostUtilization;
+    if (cpu.quota !== null) {
+      const capacity = Math.min(cpu.quota, cpu.count);
+      cpuCount = Math.max(1, Math.floor(capacity));
+      const cgroupIdle =
+        previousCpu.usage !== null && cpu.usage !== null && elapsedMicros > 0
+          ? capacity - (cpu.usage - previousCpu.usage) / elapsedMicros
+          : null;
+      // Agents can run in sibling cgroups (agentScope.ts), so a busy host still counts.
+      const hostIdle = hostUtilization === null ? null : cpu.count * (1 - hostUtilization);
+      const idle =
+        cgroupIdle === null || hostIdle === null
+          ? (cgroupIdle ?? hostIdle)
+          : Math.min(cgroupIdle, hostIdle);
+      cpuUtilization = idle === null ? null : Math.min(1, Math.max(0, 1 - idle / capacity));
+    }
+
+    const memory = yield* readMemory;
     const { disk, disks } = yield* sampleDisks;
     yield* Ref.set(lastSnapshotCpu, cpu);
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
       cpuCount,
-      availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
-      totalMemoryBytes,
+      ...memory,
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
       ...(disks.length > 0 ? { disks } : {}),
@@ -1431,7 +1441,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  return HostResources.of({ readMemory, read: Cache.get(cache, "host"), pressure, readPressure });
 });
 
 export const layer = Layer.effect(HostResources, make());

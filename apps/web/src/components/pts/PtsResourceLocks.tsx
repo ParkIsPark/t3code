@@ -8,7 +8,7 @@ import type {
   PtsResourceSnapshot,
 } from "@t3tools/contracts/pts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -66,6 +66,14 @@ export function PtsResourceLocks(props: {
           </AlertDescription>
         </Alert>
       )}
+      <p className="px-3 text-xs wrap-anywhere text-muted-foreground sm:px-4">
+        <T>
+          T3 Code takes locks as{" "}
+          <Var>
+            <bdi className="font-mono text-foreground">{state.selfAddress}</bdi>
+          </Var>
+        </T>
+      </p>
       <AcquireForm environmentId={environmentId} connected={connected} />
       {!connected ? null : state.locks.length === 0 ? (
         <div className="sm:px-1">

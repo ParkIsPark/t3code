@@ -32,6 +32,7 @@ import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as BoardWait from "./BoardWait.ts";
+import * as Meta from "./PtsProjectMetaService.ts";
 import * as Settings from "./PtsSettingsService.ts";
 import { PtsPostTranslator } from "./PtsPostTranslator.ts";
 
@@ -185,6 +186,7 @@ export class PtsBoardService extends Context.Service<
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const settings = yield* Settings.PtsSettingsService;
+  const meta = yield* Meta.PtsProjectMetaService;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const hasActiveWait = yield* BoardWait.HasActiveBoardWait;
@@ -308,9 +310,14 @@ const make = Effect.gen(function* () {
           model,
           body: post.body,
           explicit: modelOverride !== undefined,
-        }).pipe(Effect.orElseSucceed(() => null));
+        }).pipe(
+          Effect.catch((error) => {
+            if (isPtsError(error)) unavailableReason = error.message;
+            return Effect.succeed(null);
+          }),
+        );
         if (!body?.trim()) {
-          unavailableReason = `Translation model '${model}' is not currently reachable or configured.`;
+          unavailableReason ??= `Translation model '${model}' is not currently reachable or configured.`;
           break;
         }
         const at = DateTime.formatIso(yield* DateTime.now);
@@ -379,7 +386,7 @@ const make = Effect.gen(function* () {
   ) {
     if (!input.body.trim() || input.body.length > 8000)
       return yield* new PtsError({ message: "Post bodies must be 1–8000 characters." });
-    const payload = input.kind === "wait" ? {} : (input.payload ?? {});
+    let payload = input.kind === "wait" ? {} : (input.payload ?? {});
     if (input.kind === "spawn") {
       const { handle, childThreadId } = payload;
       if (
@@ -404,6 +411,11 @@ const make = Effect.gen(function* () {
         child.creationSource === "provider"
       )
         return yield* new PtsError({ message: "Register a live, delegated child of this thread." });
+      if (!payload.worktreeMode)
+        payload = {
+          ...payload,
+          worktreeMode: yield* meta.resolveWorktreeMode(caller.projectId),
+        };
       const matches =
         yield* sql`SELECT 1 FROM pts_board_posts WHERE thread_id=${threadId} AND kind='spawn'
         AND (json_extract(payload_json,'$.handle')=${handle} OR json_extract(payload_json,'$.childThreadId')=${childThreadId}) LIMIT 1`;

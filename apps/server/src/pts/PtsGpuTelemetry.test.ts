@@ -25,6 +25,8 @@ it.effect("shares a five-second GPU sample and handles unsupported process memor
       yield* TestClock.adjust("1 millis");
       yield* gpu.read();
       assert.equal(calls, 4);
+      yield* gpu.readFresh();
+      assert.equal(calls, 6);
     }).pipe(
       Effect.provide(Gpu.layer),
       Effect.provideService(Gpu.PtsGpuProbe, {

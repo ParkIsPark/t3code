@@ -22,6 +22,7 @@ import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { startWithDraftScale } from "../../lib/draftThreadScale";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -175,49 +176,50 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             ]),
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
-            start: (targetThreadId) => {
-              return startThreadTurn({
-                environmentId,
-                input: {
-                  threadId: targetThreadId,
-                  message: {
-                    messageId: newMessageId(),
-                    role: "user",
-                    attachments,
-                    ...withMessageContext({
-                      text: target.text,
-                      context,
-                    }),
-                  },
-                  modelSelection: target.selection,
-                  titleSeed: title,
-                  runtimeMode,
-                  interactionMode: DEFAULT_INTERACTION_MODE,
-                  bootstrap: {
-                    createThread: {
-                      projectId: project.id,
-                      title,
-                      modelSelection: target.selection,
-                      runtimeMode,
-                      interactionMode: DEFAULT_INTERACTION_MODE,
-                      branch,
-                      worktreePath: null,
-                      createdAt: createdAt,
-                      ...(group ? { group } : {}),
+            start: (targetThreadId) =>
+              startWithDraftScale(threadId, scopeThreadRef(environmentId, targetThreadId), () =>
+                startThreadTurn({
+                  environmentId,
+                  input: {
+                    threadId: targetThreadId,
+                    message: {
+                      messageId: newMessageId(),
+                      role: "user",
+                      attachments,
+                      ...withMessageContext({
+                        text: target.text,
+                        context,
+                      }),
                     },
-                    prepareWorktree: {
-                      projectCwd: project.workspaceRoot,
-                      baseBranch: branch,
-                      requireWorktree: true,
-                      ...(startFromOrigin ? { startFromOrigin: true } : {}),
-                      ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                    modelSelection: target.selection,
+                    titleSeed: title,
+                    runtimeMode,
+                    interactionMode: DEFAULT_INTERACTION_MODE,
+                    bootstrap: {
+                      createThread: {
+                        projectId: project.id,
+                        title,
+                        modelSelection: target.selection,
+                        runtimeMode,
+                        interactionMode: DEFAULT_INTERACTION_MODE,
+                        branch,
+                        worktreePath: null,
+                        createdAt: createdAt,
+                        ...(group ? { group } : {}),
+                      },
+                      prepareWorktree: {
+                        projectCwd: project.workspaceRoot,
+                        baseBranch: branch,
+                        requireWorktree: true,
+                        ...(startFromOrigin ? { startFromOrigin: true } : {}),
+                        ...(worktreeRepositories ? { repositories: worktreeRepositories } : {}),
+                      },
+                      runSetupScript: true,
                     },
-                    runSetupScript: true,
+                    createdAt: createdAt,
                   },
-                  createdAt: createdAt,
-                },
-              });
-            },
+                }),
+              ),
             openThread: (threadId) =>
               void navigate({
                 to: "/$environmentId/$threadId",

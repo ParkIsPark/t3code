@@ -1,6 +1,17 @@
-import { CommandId, MessageId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type EnvironmentId,
+  MessageId,
+  ThreadId,
+  ProjectId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import { THREAD_MOVE_MESSAGE_ID_PATTERN } from "@t3tools/contracts/orchestratorMcp";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2LinkedSender,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   PtsError,
   type PtsCrossProjectMessage,
@@ -24,7 +35,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { GetProjectChatPolicy } from "./ProjectRuntimePolicy.ts";
+import { GetProjectChatPolicy, IsProjectPaused } from "./ProjectRuntimePolicy.ts";
 import { PtsProjectMetaService } from "./PtsProjectMetaService.ts";
 import { PtsSettingsService } from "./PtsSettingsService.ts";
 
@@ -32,11 +43,25 @@ type Source = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "title" | "modelSelection" | "runtimeMode" | "interactionMode"
 >;
+type MessageSource = Pick<Source, "projectId" | "id" | "title"> & {
+  modelSelection: { model: string; instanceId: string };
+};
+function linkedKey(environmentId: EnvironmentId, threadId: ThreadId) {
+  return "linked:" + environmentId.replaceAll("%", "%25").replaceAll(":", "%3A") + ":" + threadId;
+}
+function linkedSource(sender: OrchestrationV2LinkedSender): MessageSource {
+  const key = linkedKey(sender.environmentId, sender.threadId);
+  return {
+    projectId: ProjectId.make(key),
+    id: ThreadId.make(key),
+    title: sender.title,
+    modelSelection: { instanceId: "linked", model: "Linked agent" },
+  };
+}
 interface Direction {
   sourceProjectId: ProjectId;
   targetProjectId: ProjectId;
   createdBy: "agent" | "user";
-  messageId?: MessageId;
 }
 interface Project {
   projectId: ProjectId;
@@ -55,6 +80,7 @@ const make = Effect.gen(function* () {
   const meta = yield* PtsProjectMetaService;
   const server = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
   const policy = yield* GetProjectChatPolicy;
+  const paused = yield* IsProjectPaused;
   const coordinators = yield* KeyedLock.make<ProjectId>();
   const pairs = yield* KeyedLock.make<string>();
   const withPair = <A, E, R>(a: ProjectId, b: ProjectId, effect: Effect.Effect<A, E, R>) =>
@@ -77,34 +103,60 @@ const make = Effect.gen(function* () {
     if (rows.length > 1) return yield* fail("Ambiguous project name. Specify a project ID.");
     return rows[0];
   });
-  const checkCrossProjectSendAllowed = Effect.fn(
-    "PtsProjectChatService.checkCrossProjectSendAllowed",
-  )(function* ({ sourceProjectId: a, targetProjectId: b, createdBy, messageId }: Direction) {
-    if (a === b) return;
-    const target = yield* policy(b);
+  const checkTarget = Effect.fn("PtsProjectChatService.checkTarget")(function* (id: ProjectId) {
+    const target = yield* policy(id);
     if (!target.allowCrossProjectChat)
       return yield* fail("Target project has cross-project chat disabled.");
     if (target.paused) return yield* fail("Target project is paused.");
+  });
+  // The message projection commits first. A cancelled sender may never write its metadata.
+  const linkedThreadId = sql`json_extract(m.payload_json,'$.linkedSender.threadId')`;
+  const linkedEnvironmentId = sql`json_extract(m.payload_json,'$.linkedSender.environmentId')`;
+  const projectedLinkedKey = sql`'linked:'||replace(replace(${linkedEnvironmentId},'%','%25'),':','%3A')||':'||${linkedThreadId}`;
+  const sourceId = sql`coalesce(${projectedLinkedKey},c.source_project_id,s.project_id)`;
+  const provider = sql`CASE WHEN c.id IS NOT NULL THEN c.sender_provider_instance_id
+    WHEN json_extract(m.payload_json,'$.linkedSender.threadId') IS NOT NULL THEN 'linked'
+    WHEN json_extract(m.payload_json,'$.createdBy')='agent' THEN coalesce(json_extract(s.payload_json,'$.modelSelection.instanceId'),'agent') END`;
+  const projectedMessages = sql`FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id
+    LEFT JOIN pts_cross_project_messages c ON c.target_thread_id=m.thread_id AND c.message_id=m.message_id
+    LEFT JOIN orchestration_v2_projection_threads s ON s.thread_id=json_extract(m.payload_json,'$.senderThreadId')
+    LEFT JOIN projection_projects p ON p.project_id=s.project_id
+    WHERE t.deleted_at IS NULL AND m.role='user' AND m.message_id NOT LIKE ${THREAD_MOVE_MESSAGE_ID_PATTERN} AND ${sourceId}<>t.project_id`;
+  const checkCrossProjectSendAllowed = Effect.fn(
+    "PtsProjectChatService.checkCrossProjectSendAllowed",
+  )(function* ({ sourceProjectId: a, targetProjectId: b, createdBy }: Direction) {
+    if (a === b) return;
+    yield* checkTarget(b);
     if (createdBy === "user") return;
-    const max = 2 * (yield* settings.get()).pingPongLimit;
-    // Only agent messages have a provider. A user reply in either direction resets this pair.
-    const recent = yield* sql<{
-      provider: string | null;
-      messageId: MessageId;
-    }>`SELECT sender_provider_instance_id AS provider,message_id AS messageId
-      FROM pts_cross_project_messages WHERE (source_project_id=${a} AND target_project_id=${b})
-      OR (source_project_id=${b} AND target_project_id=${a})
-      ORDER BY created_at DESC,rowid DESC LIMIT ${max}`.pipe(NodeSqliteClient.readOnly);
-    if (
-      recent.length === max &&
-      recent.every((row) => row.provider !== null && row.messageId !== messageId)
-    )
+    const limit = (yield* settings.get()).pingPongLimit;
+    // Repeated progress reports in one direction are a single leg. A user reply ends the chain.
+    const legs = yield* sql`
+      WITH messages AS (
+        SELECT ${sourceId} AS src, ${provider} AS provider, m.created_at AS at,
+          CASE WHEN ${linkedThreadId} IS NOT NULL THEN coalesce(c.rowid,m.rowid) ELSE m.rowid END AS ordinal
+        ${projectedMessages}
+        AND ((t.project_id=${b} AND ${sourceId}=${a}) OR (t.project_id=${a} AND ${sourceId}=${b}))
+        UNION ALL
+        SELECT ${b},sender_provider_instance_id,created_at,rowid
+        FROM pts_cross_project_messages
+        WHERE target_project_id=${a} AND source_project_id=${b} AND target_thread_id=${a}
+          AND target_project_id LIKE 'linked:%' AND message_id NOT LIKE ${THREAD_MOVE_MESSAGE_ID_PATTERN}
+      ), pair AS (
+        SELECT src,provider,row_number() OVER (ORDER BY at,ordinal) AS n FROM messages
+      ), recent AS (
+        SELECT src,lag(src) OVER (ORDER BY n) AS prev FROM pair
+        WHERE n > (SELECT coalesce(max(n),0) FROM pair WHERE provider IS NULL)
+      )
+      SELECT 1 FROM recent WHERE src IS NOT prev LIMIT ${2 * limit}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    if (legs.length === 2 * limit)
       return yield* fail("Cross-project ping-pong limit reached. Ask the user to confirm.");
   }, Effect.mapError(chatError));
 
   const recordCrossProjectMessage = Effect.fn("PtsProjectChatService.recordCrossProjectMessage")(
     function* (input: {
-      source: Source;
+      source: MessageSource;
       targetProjectId: ProjectId;
       targetThreadId: ThreadId;
       messageId: MessageId;
@@ -127,44 +179,102 @@ const make = Effect.gen(function* () {
     Effect.mapError(chatError),
   );
 
+  const recordLinkedOutbound = Effect.fn("PtsProjectChatService.recordLinkedOutbound")(
+    function* (input: {
+      localThreadId: ThreadId;
+      environmentId: EnvironmentId;
+      targetThreadId: ThreadId;
+      messageId: MessageId;
+      message: string;
+    }) {
+      const source = yield* threads.getThreadShell(input.localThreadId);
+      if (!source) return yield* fail("Source thread not found.");
+      const key = linkedKey(input.environmentId, input.targetThreadId);
+      const targetProjectId = ProjectId.make(key);
+      yield* withPair(
+        targetProjectId,
+        source.projectId,
+        recordCrossProjectMessage({
+          source,
+          targetProjectId,
+          targetThreadId: ThreadId.make(key),
+          messageId: input.messageId,
+          message: input.message,
+          createdBy: "agent",
+        }),
+      );
+    },
+    Effect.mapError(chatError),
+  );
+
+  const withAgentSend = Effect.fn("PtsProjectChatService.withAgentSend")(function* <A, E, R>(
+    input: {
+      source: Source | undefined;
+      linked: boolean;
+      linkedSender: OrchestrationV2LinkedSender | undefined;
+      targetProjectId: ProjectId;
+      targetThreadId: ThreadId;
+      messageId: MessageId;
+      message: string;
+      commandId: CommandId;
+      retryable: boolean;
+    },
+    dispatch: Effect.Effect<A, E, R>,
+  ) {
+    const { targetProjectId } = input;
+    const source = input.source ?? (input.linkedSender && linkedSource(input.linkedSender));
+    if ((!source && !input.linked) || source?.projectId === targetProjectId) return yield* dispatch;
+    const guarded = Effect.gen(function* () {
+      const replay = input.retryable && (yield* threads.hasAcceptedReceipt(input.commandId));
+      if (!replay) {
+        if (source)
+          yield* checkCrossProjectSendAllowed({
+            sourceProjectId: source.projectId,
+            targetProjectId,
+            createdBy: "agent",
+          });
+        else yield* checkTarget(targetProjectId);
+      }
+      const result = yield* dispatch;
+      if (source) yield* recordCrossProjectMessage({ ...input, source, createdBy: "agent" });
+      return result;
+    });
+    return yield* source ? withPair(source.projectId, targetProjectId, guarded) : guarded;
+  });
   const coordinator = Effect.fn("PtsProjectChatService.coordinator")(
     function* (target: Project, restart: boolean, caller?: Source) {
       const { projectId } = target;
+      if (yield* paused(projectId)) return yield* fail("Target project is paused.");
       const current = yield* meta.get(projectId);
       if (!restart && current.coordinatorThreadId)
         return { coordinatorThreadId: current.coordinatorThreadId, meta: current };
-      const [latest] = yield* threads.listProjectThreads({ projectId, includeSubagents: false });
-      let id = restart ? undefined : latest?.id;
-      if (!id) {
-        const defaults = server
-          ? resolveProjectSettings(yield* server.getSettings, projectId).settings
-          : undefined;
-        const modelSelection =
-          current.options.coordinatorModel ??
-          defaults?.defaultModelSelection ??
-          (target.selection ? yield* decodeModel(target.selection) : null) ??
-          defaults?.fallbackModelSelection ??
-          (latest ? (yield* threads.getThreadShell(latest.id))?.modelSelection : undefined);
-        if (!modelSelection)
-          return yield* fail("Choose a default model for the project coordinator.");
-        id = ThreadId.make("pts-coordinator:" + (yield* uid));
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create:" + id),
-          threadId: id,
-          projectId,
-          title: "Coordinator",
-          modelSelection,
-          runtimeMode: caller
-            ? "approval-required"
-            : (defaults?.defaultRuntimeMode ?? "approval-required"),
-          interactionMode: caller?.interactionMode ?? "default",
-          branch: null,
-          worktreePath: null,
-          createdBy: caller ? "agent" : "user",
-          creationSource: caller ? "mcp" : "web",
-        });
-      }
+      const defaults = server
+        ? resolveProjectSettings(yield* server.getSettings, projectId).settings
+        : undefined;
+      const modelSelection =
+        current.options.coordinatorModel ??
+        (target.selection ? yield* decodeModel(target.selection) : null) ??
+        defaults?.defaultModelSelection ??
+        defaults?.fallbackModelSelection;
+      if (!modelSelection)
+        return yield* fail("Choose a default model for the project coordinator.");
+      const id = ThreadId.make("pts-coordinator:" + (yield* uid));
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:" + id),
+        threadId: id,
+        projectId,
+        title: "Coordinator",
+        modelSelection,
+        runtimeMode: caller
+          ? "approval-required"
+          : (defaults?.defaultRuntimeMode ?? "approval-required"),
+        interactionMode: caller?.interactionMode ?? "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: caller ? "agent" : "user",
+        creationSource: caller ? "mcp" : "web",
+      });
       return {
         coordinatorThreadId: id,
         meta: yield* meta.patch({ projectId, coordinatorThreadId: id }),
@@ -191,11 +301,62 @@ const make = Effect.gen(function* () {
         .map(encodeURIComponent)
         .join(":");
       const messageId = MessageId.make("message:" + key);
+      const commandId = CommandId.make("command:" + key);
+      if (input.clientRequestId !== undefined) {
+        const [prior] = yield* sql<{
+          threadId: ThreadId;
+          runId: RunId | null;
+          text: string | null;
+          intent: string | null;
+          restarted: number;
+        }>`
+          WITH original AS (
+            SELECT payload_json FROM orchestration_events
+            WHERE command_id=${commandId} AND event_type='message.updated'
+              AND json_extract(payload_json,'$.id')=${messageId}
+            ORDER BY sequence LIMIT 1
+          )
+          SELECT r.aggregate_id AS threadId,
+            coalesce(json_extract(o.payload_json,'$.runId'),m.run_id) AS runId,
+            json_extract(coalesce(o.payload_json,m.payload_json),'$.text') AS text,
+            CASE WHEN o.payload_json IS NOT NULL THEN (
+              SELECT json_extract(payload_json,'$.inputIntent') FROM orchestration_events
+              WHERE command_id=${commandId} AND event_type='turn-item.updated'
+                AND json_extract(payload_json,'$.messageId')=${messageId}
+              ORDER BY sequence LIMIT 1
+            ) ELSE (
+              SELECT json_extract(payload_json,'$.inputIntent') FROM orchestration_v2_projection_turn_items
+              WHERE thread_id=m.thread_id AND run_id=m.run_id AND type='user_message'
+                AND json_extract(payload_json,'$.messageId')=m.message_id LIMIT 1
+            ) END AS intent,
+            EXISTS(SELECT 1 FROM orchestration_events i WHERE i.command_id=r.command_id AND i.event_type='turn-item.updated'
+              AND json_extract(i.payload_json,'$.type')='run_interrupt_request'
+              AND json_extract(i.payload_json,'$.runId')<>coalesce(json_extract(o.payload_json,'$.runId'),m.run_id)) AS restarted
+          FROM orchestration_command_receipts r
+          LEFT JOIN original o ON 1
+          LEFT JOIN orchestration_v2_projection_messages m ON m.thread_id=r.aggregate_id AND m.message_id=${messageId}
+          WHERE r.command_id=${commandId} AND r.status='accepted'`.pipe(NodeSqliteClient.readOnly);
+        if (prior) {
+          if (!prior.runId) return yield* fail("Original project message no longer available.");
+          if (prior.text !== input.message)
+            return yield* fail("clientRequestId already used for another message.");
+          return {
+            targetProjectId,
+            threadId: prior.threadId,
+            messageId,
+            runId: prior.runId,
+            delivery: ThreadManagement.sendDelivery(
+              input.mode ?? "auto",
+              prior.intent,
+              prior.restarted === 1,
+            ),
+          } satisfies PtsProjectSendResult;
+        }
+      }
       yield* checkCrossProjectSendAllowed({
         sourceProjectId: source.projectId,
         targetProjectId,
         createdBy,
-        messageId,
       });
       const agent = createdBy === "agent";
       const { coordinatorThreadId: threadId } = yield* coordinator(
@@ -204,7 +365,7 @@ const make = Effect.gen(function* () {
         agent ? source : undefined,
       );
       const sent = yield* threads.sendToThread({
-        commandId: CommandId.make("command:" + key),
+        commandId,
         messageId,
         threadId,
         projectId: targetProjectId,
@@ -265,13 +426,20 @@ const make = Effect.gen(function* () {
   );
   const listCrossProjectMessages = Effect.fn("PtsProjectChatService.listCrossProjectMessages")(
     function* ({ projectId, targetThreadId, limit }: PtsListCrossProjectMessages) {
-      return yield* sql<PtsCrossProjectMessage>`SELECT id,target_project_id AS targetProjectId,target_thread_id AS targetThreadId,
-      message_id AS messageId,source_project_id AS sourceProjectId,source_project_title AS sourceProjectTitle,
-      source_thread_id AS sourceThreadId,source_thread_title AS sourceThreadTitle,sender_provider_instance_id AS senderProviderInstanceId,
-      sender_model AS senderModel,sender_label AS senderLabel,body_preview AS bodyPreview,created_at AS createdAt
-      FROM pts_cross_project_messages WHERE target_project_id=${projectId}
-      ${targetThreadId ? sql`AND target_thread_id=${targetThreadId}` : sql``}
-      ORDER BY created_at DESC,rowid DESC LIMIT ${Math.max(1, Math.min(50, limit ?? 20))}`;
+      return yield* sql<PtsCrossProjectMessage>`SELECT coalesce(c.id,m.message_id) AS id,t.project_id AS targetProjectId,t.thread_id AS targetThreadId,
+ m.message_id AS messageId,
+ CASE WHEN ${linkedThreadId} IS NOT NULL THEN NULL ELSE coalesce(c.source_project_id,s.project_id) END AS sourceProjectId,
+ ${linkedEnvironmentId} AS sourceEnvironmentId,
+ CASE WHEN ${linkedThreadId} IS NOT NULL THEN '' ELSE coalesce(c.source_project_title,p.title,'') END AS sourceProjectTitle,
+ coalesce(${linkedThreadId},c.source_thread_id,s.thread_id) AS sourceThreadId,
+ coalesce(json_extract(m.payload_json,'$.linkedSender.title'),c.source_thread_title,s.title,'') AS sourceThreadTitle,
+ ${provider} AS senderProviderInstanceId,
+ CASE WHEN c.id IS NOT NULL THEN c.sender_model WHEN json_extract(m.payload_json,'$.createdBy')='agent' THEN json_extract(s.payload_json,'$.modelSelection.model') END AS senderModel,
+ coalesce(c.sender_label,CASE WHEN json_extract(m.payload_json,'$.createdBy')='agent' THEN json_extract(s.payload_json,'$.modelSelection.model') END,CASE WHEN ${linkedThreadId} IS NOT NULL THEN 'Linked agent' ELSE 'User' END) AS senderLabel,
+ substr(trim(json_extract(m.payload_json,'$.text')),1,280) AS bodyPreview,m.created_at AS createdAt
+ ${projectedMessages} AND t.project_id=${projectId}
+ ${targetThreadId ? sql`AND t.thread_id=${targetThreadId}` : sql``}
+ ORDER BY m.created_at DESC,m.rowid DESC LIMIT ${Math.max(1, Math.min(50, limit ?? 20))}`;
     },
     NodeSqliteClient.readOnly,
     Effect.mapError(chatError),
@@ -331,9 +499,8 @@ const make = Effect.gen(function* () {
     Effect.mapError(chatError),
   );
   return {
-    checkCrossProjectSendAllowed,
-    recordCrossProjectMessage,
-    withPair,
+    withAgentSend,
+    recordLinkedOutbound,
     sendToProject,
     sendUserCrossProjectReply,
     restartCoordinator,

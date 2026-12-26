@@ -8,22 +8,29 @@ export const metricTone = (percent: number, limit: number): MetricTone =>
 
 /** The server's own budget sums, redone here so an unsaved limit shows its effect at once. */
 export function previewBudget(
-  { host, gpu }: Pick<PtsResourceSnapshot, "host" | "gpu">,
+  { host, gpu, budget }: Pick<PtsResourceSnapshot, "host" | "gpu" | "budget">,
   settings: PtsResourceBudgetSettings,
 ) {
+  // Starts from the server's own sum, which also counts sessions still starting up.
   const projectedRamPercent =
-    host.ramPercent + (100 * settings.estimatedSessionRamMb) / host.ramTotalMb;
+    budget.projectedNewSessionRamPercent +
+    (100 * (settings.estimatedSessionRamMb - budget.settings.estimatedSessionRamMb)) /
+      host.ramTotalMb;
+  const projectedVramPercent =
+    gpu.totalVramMb > 0
+      ? (100 * (gpu.totalVramUsedMb + settings.estimatedLocalModelVramMb)) / gpu.totalVramMb
+      : null;
   const ramOver = projectedRamPercent > settings.maxRamPercent;
+  const vramOver = projectedVramPercent !== null && projectedVramPercent > settings.maxVramPercent;
+  const blocks = settings.enforcementMode === "block";
   return {
     projectedRamPercent,
-    projectedVramPercent:
-      gpu.totalVramMb > 0
-        ? (100 * (gpu.totalVramUsedMb + settings.estimatedLocalModelVramMb)) / gpu.totalVramMb
-        : null,
+    projectedVramPercent,
     ramOver,
-    vramOver: gpu.vramPercent !== null && gpu.vramPercent > settings.maxVramPercent,
+    vramOver,
     cpuOver: host.cpuPercent !== null && host.cpuPercent > settings.maxCpuPercent,
-    /** RAM alone holds a session back; VRAM and CPU are only reported. */
-    blocksNewSession: settings.enforcementMode === "block" && ramOver,
+    /** RAM holds back sessions and GPU memory holds back local models; CPU is only reported. */
+    blocksNewSession: blocks && ramOver,
+    blocksLocalModel: blocks && vramOver,
   };
 }

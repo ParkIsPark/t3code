@@ -1,14 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { PtsSwarmSettings } from "@t3tools/contracts/pts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ServerConfig from "../config.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as Bus from "./PtsAgentBusService.ts";
-import * as Settings from "./PtsSettingsService.ts";
 
-const me = "gemini-cli:server";
+const me = "codex:t3code-123456abcdef";
 const resource = "build:test";
-const settings = Schema.decodeSync(PtsSwarmSettings)({ resources: { agentBusAddress: me } });
 const holder = {
   address: "codex:external",
   name: "worker",
@@ -25,10 +23,7 @@ const makeBus = (
   const layer = Bus.layer.pipe(
     Layer.provide(
       Layer.merge(
-        Layer.succeed(Settings.PtsSettingsService, {
-          get: () => Effect.succeed(settings),
-          patch: () => Effect.die("unexpected patch"),
-        }),
+        Layer.succeed(Bus.PtsBusIdentity, Effect.succeed(me)),
         Layer.succeed(Bus.PtsAgentBusTransport, {
           resolve: Effect.succeed(
             missing ?? {
@@ -78,7 +73,7 @@ it.effect.each(["unavailable", "offline", "wrong PID", "failed probe"] as const)
 );
 
 it.effect(
-  "probes before listing, normalizes offered holders and uses only the configured identity",
+  "probes before listing, normalizes offered holders and refuses to release another holder?s lock",
   () => {
     const { calls, layer } = makeBus((method) => {
       if (method === "probe") return { pid: 77 };
@@ -104,7 +99,7 @@ it.effect(
         { method: "probe", params: {} },
         { method: "acquire", params: { resource, me, note: "build", lease: 3 } },
         { method: "probe", params: {} },
-        { method: "release", params: { resource, me } },
+        { method: "locks", params: { resource } },
       ]);
     }).pipe(Effect.provide(layer));
   },
@@ -160,5 +155,77 @@ it.effect("discards daemon error details after a successful probe", () => {
     const error = yield* Effect.flip(bus.acquireLock({ resource, note: "test" }));
     assert.equal(error._tag, "PtsError");
     assert.notInclude(JSON.stringify(error), "secret-token");
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("persists a server-owned bus address across layer restarts", () =>
+  Effect.gen(function* () {
+    const read = Effect.flatten(Bus.PtsBusIdentity).pipe(Effect.provide(Bus.layerIdentity));
+    const [one, two] = yield* Effect.all([read, read], { concurrency: 2 });
+    assert.match(one, /^codex:t3code-[a-f0-9]{12}$/);
+    assert.equal(two, one);
+    assert.equal(yield* read, one);
+  }).pipe(
+    Effect.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "pts-address-" }).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
+);
+it.effect.each(["busy", "success", "failure"])(
+  "releases or cancels the translation GPU lease on %s",
+  (mode) => {
+    const { calls, layer } = makeBus((method) =>
+      method === "probe"
+        ? { pid: 77 }
+        : method === "locks"
+          ? { locks: [] }
+          : method === "acquire"
+            ? { granted: mode !== "busy", queued: mode === "busy" }
+            : { released: true },
+    );
+    return Effect.gen(function* () {
+      const bus = yield* Bus.PtsAgentBusService;
+      let started = false;
+      const result = yield* bus
+        .withLocalGpu(
+          Effect.sync(() => {
+            started = true;
+          }).pipe(
+            Effect.andThen(
+              mode === "failure" ? Effect.fail("failed") : Effect.succeed("translated"),
+            ),
+          ),
+        )
+        .pipe(Effect.result);
+      assert.equal(started, mode !== "busy");
+      assert.equal(result._tag, mode === "success" ? "Success" : "Failure");
+      assert.deepEqual(calls.at(-1), { method: "release", params: { me, resource: "gpu:pjg" } });
+    }).pipe(Effect.provide(layer));
+  },
+);
+it.effect("leaves our queue position without releasing the other holder", () => {
+  const { calls, layer } = makeBus((method) =>
+    method === "probe"
+      ? { pid: 77 }
+      : method === "locks"
+        ? {
+            locks: [
+              {
+                resource,
+                holder,
+                queue: [{ address: me, name: "self", note: "", queuedAt: "now" }],
+              },
+            ],
+          }
+        : { released: true, queued: true },
+  );
+  return Effect.gen(function* () {
+    const bus = yield* Bus.PtsAgentBusService;
+    const before = bus.revision();
+    assert.isTrue((yield* bus.releaseLock({ resource })).queued);
+    assert.deepEqual(calls.at(-1), { method: "release", params: { me, resource } });
+    assert.isAbove(bus.revision(), before);
   }).pipe(Effect.provide(layer));
 });

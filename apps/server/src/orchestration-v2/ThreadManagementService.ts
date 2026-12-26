@@ -209,6 +209,17 @@ export interface ThreadManagementSendResult {
   readonly read?: boolean;
 }
 
+export function sendDelivery(
+  mode: string,
+  intent: string | null,
+  restartedAsNextTurn: boolean,
+): ThreadManagementSendResult["delivery"] {
+  if (mode === "restart" && restartedAsNextTurn) return "restarted";
+  if (intent === null || intent === "queued_turn") return "queued";
+  if (intent === "turn_start") return "started";
+  return mode === "restart" ? "restarted" : "steered";
+}
+
 export interface ThreadManagementWaitInput {
   readonly questionCursor?: string;
   readonly projectId: ProjectId;
@@ -1150,15 +1161,7 @@ const make = Effect.gen(function* () {
           event.payload.type === "run_interrupt_request" &&
           event.payload.runId !== run.id,
       );
-    const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
-      ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
-        ? "queued"
-        : turnItem.inputIntent === "turn_start"
-          ? "started"
-          : mode === "restart"
-            ? "restarted"
-            : "steered";
+    const delivery = sendDelivery(mode, turnItem?.inputIntent ?? null, restartedAsNextTurn);
     // Dispatch writes a steer as completed at once; only a provider's later completion is a read.
     const read =
       delivery !== "steered" || turnItem === null

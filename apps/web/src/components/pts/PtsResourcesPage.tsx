@@ -191,7 +191,7 @@ function Resources(props: {
       <PtsResourceLocks environmentId={environmentId} state={snapshot.locks} />
       <SettingsSection
         title={<T>Recent launch checks</T>}
-        description={<T>What the budget said before each new session started.</T>}
+        description={<T>What the budget said before each session or local GPU model started.</T>}
         variant="plain"
       >
         <LaunchChecks decisions={snapshot.recentDecisions} />
@@ -215,7 +215,7 @@ function LaunchChecks({ decisions }: { readonly decisions: readonly PtsPreSpawnD
     return (
       <div className="sm:px-1">
         <PtsPanelNote>
-          <T>No session launches recorded yet.</T>
+          <T>No launches recorded yet.</T>
         </PtsPanelNote>
       </div>
     );
@@ -235,14 +235,22 @@ function LaunchChecks({ decisions }: { readonly decisions: readonly PtsPreSpawnD
               {decision.driver} / {decision.model}
             </span>
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              {gt`Projected RAM ${{ percent: formatPercent(decision.projectedRamPercent / 100, 1, locale) }}`}
+              {decision.projectedVramPercent === null
+                ? gt`Projected RAM ${{ percent: formatPercent(decision.projectedRamPercent / 100, 1, locale) }}`
+                : gt`Projected GPU memory ${{ percent: formatPercent(decision.projectedVramPercent / 100, 1, locale) }}`}
             </span>
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               <RelativeTime timestamp={decision.at} />
             </span>
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground" dir="auto">
-            {decision.outcome === "allowed" ? <T>Within the session budget.</T> : decision.reason}
+            {/* A local model's launch is also allowed when there is no GPU reading to judge it by. */}
+            {decision.outcome === "allowed" &&
+            (decision.driver !== "local" || decision.projectedVramPercent !== null) ? (
+              <T>Within the resource budget.</T>
+            ) : (
+              decision.reason
+            )}
           </p>
         </li>
       ))}

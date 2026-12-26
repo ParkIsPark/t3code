@@ -20,8 +20,48 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Settings from "./PtsSettingsService.ts";
+import * as ServerConfig from "../config.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Semaphore from "effect/Semaphore";
+import * as Option from "effect/Option";
 
+export class PtsBusIdentity extends Context.Service<
+  PtsBusIdentity,
+  Effect.Effect<string, PtsError>
+>()("t3/pts/PtsAgentBusService/PtsBusIdentity") {}
+export const layerIdentity = Layer.effect(
+  PtsBusIdentity,
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const random = yield* SecureRandom.SecureRandom;
+    const file = path.join(stateDir, "pts-bus-identity");
+    const load = Effect.gen(function* () {
+      if (!(yield* fs.exists(file))) {
+        const staging = yield* fs.makeTempFileScoped({ directory: stateDir, prefix: ".pts-bus-" });
+        yield* fs.writeFileString(staging, "codex:t3code-" + (yield* random.uuidV4()).slice(-12));
+        yield* fs.link(staging, file).pipe(
+          Effect.catchIf(
+            (e) => e.reason._tag === "AlreadyExists",
+            () => Effect.void,
+          ),
+        );
+      }
+      const value = (yield* fs.readFileString(file)).trim();
+      if (!/^codex:t3code-[a-f0-9]{12}$/.test(value))
+        return yield* new PtsError({ message: "Invalid server bus identity." });
+      return value;
+    }).pipe(
+      Effect.scoped,
+      Effect.mapError(
+        (cause) => new PtsError({ message: "Cannot load server bus identity.", cause }),
+      ),
+    );
+    return yield* Effect.cached(load);
+  }),
+).pipe(Layer.provide(NodeCrypto.layer));
 type Locks = PtsResourceSnapshot["locks"];
 type Method = "probe" | "locks" | "acquire" | "release" | "agents" | "workers" | "send";
 type Endpoint = {
@@ -169,6 +209,10 @@ const call = Effect.fn("PtsAgentBusService.call")(function* <A>(
 export class PtsAgentBusService extends Context.Service<
   PtsAgentBusService,
   {
+    readonly revision: () => number;
+    readonly withLocalGpu: <A, E, R>(
+      task: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | PtsError, R>;
     readonly listLocks: (resource?: string) => Effect.Effect<Locks, PtsError>;
     readonly acquireLock: (input: PtsAcquireLock) => Effect.Effect<PtsAcquireLockResult, PtsError>;
     readonly releaseLock: (input: PtsReleaseLock) => Effect.Effect<PtsReleaseLockResult, PtsError>;
@@ -179,7 +223,12 @@ export class PtsAgentBusService extends Context.Service<
 >()("t3/pts/PtsAgentBusService") {}
 
 const make = Effect.gen(function* () {
-  const settings = yield* Settings.PtsSettingsService;
+  const identity = yield* PtsBusIdentity;
+  let revision = 0;
+  const invalidate = Effect.sync(() => {
+    revision++;
+  });
+  const gpuPermit = yield* Semaphore.make(1);
   const transport = yield* PtsAgentBusTransport;
   const connect = Effect.fn("PtsAgentBusService.connect")(function* () {
     const endpoint = yield* transport.resolve;
@@ -188,7 +237,7 @@ const make = Effect.gen(function* () {
     return result?.pid === endpoint.pid ? endpoint : ("offline" as const);
   });
   const session = Effect.fn("PtsAgentBusService.session")(function* () {
-    const me = (yield* settings.get()).resources.agentBusAddress;
+    const me = yield* identity;
     const endpoint = yield* connect();
     if (typeof endpoint === "string")
       return yield* new PtsError({ message: `Agent bus is ${endpoint}.` });
@@ -204,7 +253,7 @@ const make = Effect.gen(function* () {
   const listLocks = Effect.fn("PtsAgentBusService.listLocks")(function* (
     resource?: string,
   ): Effect.fn.Return<Locks, PtsError> {
-    const selfAddress = (yield* settings.get()).resources.agentBusAddress;
+    const selfAddress = yield* identity;
     const endpoint = yield* connect();
     if (typeof endpoint === "string")
       return { selfAddress, status: endpoint, reason: `Agent bus is ${endpoint}.`, locks: [] };
@@ -235,11 +284,19 @@ const make = Effect.gen(function* () {
       hint: r.hint ?? null,
       holder: r.holder ? normalizeHolder(r.holder) : null,
     };
-  });
+  }, Effect.ensuring(invalidate));
   const releaseLock = Effect.fn("PtsAgentBusService.releaseLock")(function* ({
     resource,
   }: PtsReleaseLock) {
     const { me, endpoint } = yield* session();
+    const [entry] = yield* readLocks(endpoint, resource);
+    if (entry?.holder.address !== me && !entry?.queue.some((item) => item.address === me))
+      return {
+        released: false,
+        resource,
+        queued: false,
+        reason: "This server does not hold the lock.",
+      };
     const r = yield* call(endpoint, "release", { me, resource }, release);
     return {
       released: r.released,
@@ -247,7 +304,7 @@ const make = Effect.gen(function* () {
       queued: r.queued ?? false,
       reason: r.reason ?? null,
     };
-  });
+  }, Effect.ensuring(invalidate));
   const requestForceRelease = Effect.fn("PtsAgentBusService.requestForceRelease")(function* ({
     resource,
     reason,
@@ -310,7 +367,49 @@ const make = Effect.gen(function* () {
       outcome: "notified_holder",
       message: sent.result === "queued" ? "Release request queued." : "Release request sent.",
     };
+  }, Effect.ensuring(invalidate));
+  const withLocalGpu = Effect.fn("PtsAgentBusService.withLocalGpu")(function* <A, E, R>(
+    task: Effect.Effect<A, E, R>,
+  ) {
+    const resource = "gpu:pjg";
+    const busy = new PtsError({ message: "Local translation GPU is busy." });
+    const run = Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const { me, endpoint } = yield* session();
+        const [entry] = yield* readLocks(endpoint, resource);
+        if (entry?.holder.address === me || entry?.queue.some((item) => item.address === me))
+          return yield* busy;
+        const result = yield* call(
+          endpoint,
+          "acquire",
+          { me, resource, note: "Translate a T3 board post", lease: 1 },
+          acquisition,
+        );
+        if (!result.granted) {
+          if (result.queued) yield* call(endpoint, "release", { me, resource }, release);
+          return yield* busy;
+        }
+        yield* invalidate;
+        return { me, endpoint };
+      }),
+      () => task,
+      ({ me, endpoint }) =>
+        call(endpoint, "release", { me, resource }, release).pipe(
+          Effect.catch(() => Effect.logWarning("Could not release translation GPU lock.")),
+          Effect.ensuring(invalidate),
+        ),
+    );
+    const result = yield* gpuPermit.withPermitsIfAvailable(1)(run);
+    if (Option.isNone(result)) return yield* busy;
+    return result.value;
   });
-  return PtsAgentBusService.of({ listLocks, acquireLock, releaseLock, requestForceRelease });
+  return PtsAgentBusService.of({
+    revision: () => revision,
+    listLocks,
+    acquireLock,
+    releaseLock,
+    requestForceRelease,
+    withLocalGpu,
+  });
 });
 export const layer = Layer.effect(PtsAgentBusService, make);

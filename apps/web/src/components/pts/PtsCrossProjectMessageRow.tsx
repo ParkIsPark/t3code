@@ -42,12 +42,13 @@ export interface CrossProjectOrigin {
 }
 
 /**
- * Where an agent's message came from when that is another project, else null. A message the
- * server has no record of still counts when its sender is known to sit in another project.
+ * Where a message came from when that is another project, else null: an agent there, or the user
+ * writing from one of its threads. A message the server has no record of still counts when its
+ * sender is known to sit in another project.
  */
 export function useCrossProjectOrigin(input: {
   readonly environmentId: EnvironmentId;
-  /** The thread the message is in; null for a message no agent sent. */
+  /** The thread the message is in; null where none is open. */
   readonly threadRef: ScopedThreadRef | null;
   readonly senderRef: ScopedThreadRef | null;
   readonly senderTitle: string | undefined;
@@ -75,7 +76,10 @@ export function useCrossProjectOrigin(input: {
   );
   const fallbackModel =
     useQuietThreadShell(fallbackProjectId === null ? null : localSender)?.modelSelection ?? null;
-  if (record !== undefined) return { origin: record, projectId };
+  if (record !== undefined) {
+    // The origin line opens threads on this machine; a linked machine's message names its own sender.
+    return { origin: record.sourceEnvironmentId === null ? record : null, projectId };
+  }
   if (fallbackProjectId === null || localSender === null) return { origin: null, projectId };
   return {
     origin: {
@@ -121,6 +125,8 @@ export function CrossProjectSenderIcon(props: {
 export function CrossProjectOriginLine(props: {
   readonly environmentId: EnvironmentId;
   readonly origin: CrossProjectOrigin;
+  /** The person who wrote it; undefined for an agent's message. */
+  readonly author: string | undefined;
   /** Undefined where threads can't be opened, such as a shared view. */
   readonly onOpenSource: (() => void) | undefined;
 }) {
@@ -128,7 +134,9 @@ export function CrossProjectOriginLine(props: {
   const gt = useGT();
   const entry = useSenderProvider(props.environmentId, origin.senderProviderInstanceId);
   const sender =
-    entry?.models.find((model) => model.slug === origin.senderModel)?.name ?? origin.senderLabel;
+    props.author ??
+    entry?.models.find((model) => model.slug === origin.senderModel)?.name ??
+    origin.senderLabel;
   const threadTitle = origin.sourceThreadTitle.trim();
   const source =
     threadTitle === ""

@@ -45,6 +45,7 @@ export class PtsGpuTelemetry extends Context.Service<
   PtsGpuTelemetry,
   {
     readonly read: () => Effect.Effect<Sample>;
+    readonly readFresh: () => Effect.Effect<Sample>;
   }
 >()("t3/pts/PtsGpuTelemetry") {}
 
@@ -119,6 +120,7 @@ const make = Effect.gen(function* () {
     timeToLive: "5 seconds",
   });
   return PtsGpuTelemetry.of({
+    readFresh: sample,
     read: Effect.fn("PtsGpuTelemetry.read")(() => Cache.get(cache, "gpu")),
   });
 });

@@ -886,8 +886,12 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
 
+const threadMoveMessageSuffix = ":continue";
+export const THREAD_MOVE_MESSAGE_ID_PATTERN = `thread:import:%${threadMoveMessageSuffix}`;
+
 /** The message that starts a moved thread's first turn where it landed. */
-export const threadMoveMessageId = (threadId: ThreadId) => MessageId.make(`${threadId}:continue`);
+export const threadMoveMessageId = (threadId: ThreadId) =>
+  MessageId.make(`${threadId}${threadMoveMessageSuffix}`);
 
 /**
  * Whether a user message is the one a move started the thread with. It names the thread it

@@ -53,6 +53,7 @@ export interface StoryOptions extends Pick<
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
+  readonly turnContext?: Layer.Layer<never, never, SqlClient.SqlClient>;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
 }
 
@@ -77,6 +78,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    turnContext,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -122,7 +124,10 @@ const run = Effect.fn("Story.run")(function* (
           },
         },
       ),
-    ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    ).pipe(
+      Layer.provide(turnContext ? turnContext.pipe(Layer.provide(layerDatabase)) : Layer.empty),
+      Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker)),
+    ),
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);

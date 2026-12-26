@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  projectAllowsNotification,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -44,6 +45,41 @@ function harness() {
   };
   return { gate, notify, observe };
 }
+
+describe("projectAllowsNotification", () => {
+  const levels = { project: "all", coordinator: "all", threads: "approval" } as const;
+  it.each([
+    { name: "an ordinary thread by default", change: {}, lead: false, input: true, done: false },
+    { name: "the coordinator by default", change: {}, lead: true, input: true, done: true },
+    { name: "threads on all", change: { threads: "all" }, lead: false, input: true, done: true },
+    { name: "threads off", change: { threads: "off" }, lead: false, input: false, done: false },
+    {
+      name: "a coordinator on mentions",
+      change: { coordinator: "mentions" },
+      lead: true,
+      input: true,
+      done: false,
+    },
+    {
+      name: "a project on mentions, whatever its threads say",
+      change: { project: "mentions", threads: "all" },
+      lead: false,
+      input: true,
+      done: false,
+    },
+    {
+      name: "a project that is off",
+      change: { project: "off" },
+      lead: true,
+      input: false,
+      done: false,
+    },
+  ] as const)("$name", ({ change, lead, input, done }) => {
+    const applied = { ...levels, ...change };
+    expect(projectAllowsNotification(applied, lead, "input")).toBe(input);
+    expect(projectAllowsNotification(applied, lead, "completion")).toBe(done);
+  });
+});
 
 describe("createThreadNotificationGate", () => {
   it("skips a completion seen while snoozed, but still notifies attention", () => {

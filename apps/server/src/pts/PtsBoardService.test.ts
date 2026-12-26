@@ -1,6 +1,9 @@
 import { PtsProjectChatService } from "./PtsProjectChatService.ts";
+import * as Policy from "./ProjectRuntimePolicy.ts";
 import { defaultOptions } from "./ProjectRuntimePolicy.ts";
 import { assert, it } from "@effect/vitest";
+import { ProviderSessionManagerV2 } from "../orchestration-v2/ProviderSessionManager.ts";
+import { makeProviderSession } from "../../testkit/PersistenceFixtures.ts";
 import { vi } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -13,6 +16,8 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ProviderThreadId,
+  ProviderTurnId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import * as Quiescence from "@t3tools/shared/Quiescence";
@@ -37,7 +42,11 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Board from "./PtsBoardService.ts";
 import * as Items from "./PtsProjectItemService.ts";
-import { PtsPostTranslator } from "./PtsPostTranslator.ts";
+import { PtsError, PtsCrossProjectMessage } from "@t3tools/contracts/pts";
+import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
+import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import { isModelResident, makeTranslator, PtsPostTranslator } from "./PtsPostTranslator.ts";
 import { TextGeneratorRequestError } from "../textGeneration/textGeneratorDrivers.ts";
 import { PtsProjectMetaService } from "./PtsProjectMetaService.ts";
 import { PtsSettingsService } from "./PtsSettingsService.ts";
@@ -63,7 +72,12 @@ const runtime = (config: ServerConfig.ServerConfig["Service"]) => {
   });
   return Pts.layer.pipe(
     Layer.provideMerge(
-      Layer.mergeAll(replay, databaseLayer, ServerConfig.layer(config), NodeServices.layer),
+      Layer.mergeAll(
+        replay.pipe(Layer.provide(Policy.layer.pipe(Layer.provide(databaseLayer)))),
+        databaseLayer,
+        ServerConfig.layer(config),
+        NodeServices.layer,
+      ),
     ),
   );
 };
@@ -328,6 +342,54 @@ it.effect(
       const next = yield* board.post(lead, { kind: "message", body: "Still English" });
       const request = { threadId: parentThreadId, seqs: [next.seq] };
       yield* settings.patch({ translate: { when: "off" } });
+      const localCalls: string[] = [];
+      const local = (online: boolean, loaded: boolean) =>
+        makeTranslator({
+          modelLoaded: (_port, id) =>
+            Effect.sync(() => {
+              localCalls.push("probe " + id);
+              return loaded;
+            }),
+          resources: {
+            checkLocalModelBudget: (mb) =>
+              Effect.sync(() => {
+                localCalls.push("budget " + (mb ?? "default"));
+                return { allowed: false, warnings: ["Projected VRAM exceeds limit."] };
+              }),
+          },
+          bus: {
+            withLocalGpu: (task) =>
+              Effect.gen(function* () {
+                localCalls.push("lock");
+                if (!online) return yield* new PtsError({ message: "Agent bus is offline." });
+                return yield* task;
+              }),
+          },
+        });
+      const localRequest = board.translatePosts({ ...request, modelOverride: "ollama:test" });
+      assert.equal(
+        (yield* localRequest.pipe(Effect.provideService(PtsPostTranslator, local(false, false))))
+          .unavailableReason,
+        "Agent bus is offline.",
+      );
+      assert.deepEqual(localCalls, ["lock"]);
+      for (const loaded of [true, false]) {
+        assert.equal(
+          (yield* localRequest.pipe(Effect.provideService(PtsPostTranslator, local(true, loaded))))
+            .unavailableReason,
+          "Projected VRAM exceeds limit.",
+        );
+        assert.deepEqual(localCalls.slice(-3), [
+          "lock",
+          "probe test",
+          loaded ? "budget 0" : "budget default",
+        ]);
+      }
+      assert.isTrue(
+        isModelResident(11434, "test", { models: [{ name: "test:latest", size_vram: 100 }] }),
+      );
+      assert.isFalse(isModelResident(11434, "test", { models: [{ name: "test", size_vram: 0 }] }));
+      assert.isTrue(isModelResident(11500, "test", { data: [{ id: "test" }] }));
       const off = yield* board
         .translatePosts(request)
         .pipe(
@@ -350,6 +412,102 @@ it.effect(
       assert.isNull(unavailable.posts[0]!.translation);
       assert.equal(unavailable.translatedCount, 0);
     }).pipe(Effect.provide(testLayer)),
+);
+
+const decodeChatMessage = Schema.decodeUnknownSync(PtsCrossProjectMessage);
+it.effect("counts linked round trips once, hides outbound rows and skips move dividers", () =>
+  Effect.gen(function* () {
+    const { orchestrator } = yield* setup;
+    const chat = yield* PtsProjectChatService;
+    const sql = yield* SqlClient.SqlClient;
+    yield* (yield* PtsSettingsService).patch({ pingPongLimit: 2 });
+    const linkedSender = {
+      environmentId: EnvironmentId.make("peer:west%1"),
+      threadId: ThreadId.make("thread:remote"),
+      title: "Remote worker",
+    };
+    const outbound = (key: string) =>
+      chat.recordLinkedOutbound({
+        localThreadId: parentThreadId,
+        environmentId: linkedSender.environmentId,
+        targetThreadId: linkedSender.threadId,
+        messageId: MessageId.make(key),
+        message: "Progress",
+      });
+    const incoming = (messageId: MessageId) => {
+      const commandId = CommandId.make("receive:" + messageId);
+      return chat.withAgentSend(
+        {
+          source: undefined,
+          linked: true,
+          linkedSender,
+          targetProjectId: projectId,
+          targetThreadId: parentThreadId,
+          commandId,
+          messageId,
+          message: "Reply",
+          retryable: false,
+        },
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId: parentThreadId,
+          commandId,
+          messageId,
+          text: "Reply",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          linkedSender,
+          createdBy: "agent",
+          creationSource: "mcp",
+        }),
+      );
+    };
+    const history = chat.listCrossProjectMessages({ projectId });
+    yield* outbound("first");
+    yield* outbound("first");
+    const internal = "linked:peer%3Awest%251:thread:remote";
+    assert.deepEqual(
+      yield* sql`SELECT source_project_id,source_thread_id,target_project_id,target_thread_id FROM pts_cross_project_messages`,
+      [
+        {
+          source_project_id: projectId,
+          source_thread_id: parentThreadId,
+          target_project_id: internal,
+          target_thread_id: internal,
+        },
+      ],
+    );
+    yield* incoming(threadMoveMessageId(ThreadId.make("thread:import:a2")));
+    yield* outbound("progress");
+    assert.isEmpty(yield* history);
+    yield* TestClock.adjust("1 millis");
+    yield* incoming(MessageId.make("reply1"));
+    const [reply] = yield* history;
+    assert.deepInclude(reply!, {
+      sourceProjectId: null,
+      sourceThreadId: linkedSender.threadId,
+      sourceEnvironmentId: linkedSender.environmentId,
+      sourceThreadTitle: linkedSender.title,
+    });
+    assert.notInclude(JSON.stringify(reply), "linked:");
+    const { sourceEnvironmentId, ...legacy } = reply!;
+    assert.equal(sourceEnvironmentId, linkedSender.environmentId);
+    assert.isNull(decodeChatMessage(legacy).sourceEnvironmentId);
+    yield* sql`DELETE FROM pts_cross_project_messages WHERE message_id='reply1'`;
+    assert.deepInclude((yield* history)[0]!, {
+      sourceProjectId: null,
+      sourceEnvironmentId: linkedSender.environmentId,
+      sourceThreadId: linkedSender.threadId,
+    });
+    yield* TestClock.adjust("1 millis");
+    yield* outbound("second");
+    yield* incoming(MessageId.make("reply2"));
+    assert.include((yield* Effect.flip(incoming(MessageId.make("reply3")))).message, "ping-pong");
+    assert.deepEqual(
+      (yield* history).map((row) => row.messageId),
+      ["reply2", "reply1"],
+    );
+  }).pipe(Effect.provide(testLayer)),
 );
 
 it.effect(
@@ -396,6 +554,21 @@ it.effect(
       });
       assert.equal((yield* Effect.flip(send("a"))).message, "Target project is paused.");
       yield* meta.patch({ projectId: other, pausedAt: null });
+      const ordinary = ThreadId.make("other-ordinary");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("other-create"),
+        threadId: ordinary,
+        projectId: other,
+        title: "Ordinary",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
       const toolkit = yield* PtsToolkit.pipe(
         Effect.provide(McpToolAccess.HandlersLayer.layer(Handlers.layer)),
       );
@@ -423,6 +596,7 @@ it.effect(
           }),
         );
       const sent = yield* send("a");
+      assert.notEqual(sent.threadId, ordinary);
       assert.deepInclude(response.at(-1)?.result, {
         threadId: sent.threadId,
         messageId: sent.messageId,
@@ -437,6 +611,7 @@ it.effect(
       assert.deepInclude(messages[0]!, {
         sourceProjectId: projectId,
         sourceThreadId: parentThreadId,
+        sourceEnvironmentId: null,
         sourceProjectTitle: "Board",
         bodyPreview: "Check project",
         senderModel: modelSelection.model,
@@ -469,25 +644,115 @@ it.effect(
         creationSource: "web",
       });
       yield* meta.patch({ projectId, coordinatorThreadId: local });
+      for (let i = 0; i < 5; i++) yield* send("progress" + i);
       yield* back("b");
       yield* send("c");
-      yield* back("d");
+      const lost = yield* back("d");
+      yield* sql`DELETE FROM pts_cross_project_messages WHERE message_id=${lost.messageId}`;
       assert.include((yield* Effect.flip(send("e"))).message, "ping-pong");
-      yield* chat.sendUserCrossProjectReply({
+      const reset = yield* chat.sendUserCrossProjectReply({
         sourceProjectId: projectId,
         sourceThreadId: parentThreadId,
         targetProjectId: other,
         message: "Please continue",
       });
+      yield* sql`DELETE FROM pts_cross_project_messages WHERE message_id=${reset.messageId}`;
       assert.equal(
         (yield* chat.listCrossProjectMessages({ projectId: other, limit: 1 }))[0]?.senderLabel,
         "User",
       );
       yield* send("e");
+      const { threadId } = sent;
+      const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.find(
+        (item) => item.activeAttemptId !== null,
+      )!;
+      const startedAt = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("project-run-running"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: startedAt,
+            payload: { ...run, status: "running", startedAt },
+          },
+          {
+            id: EventId.make("project-turn-running"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: startedAt,
+            payload: {
+              id: ProviderTurnId.make("project-turn"),
+              providerThreadId: run.providerThreadId ?? ProviderThreadId.make("project-provider"),
+              nodeId: run.rootNodeId!,
+              runAttemptId: run.activeAttemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt,
+              completedAt: null,
+            },
+          },
+        ],
+      });
+      const retry = chat.sendToProject({
+        caller: lead,
+        targetProjectId: other,
+        message: "Restart this",
+        clientRequestId: "restart",
+        mode: "restart",
+      });
+      const sessions = yield* ProviderSessionManagerV2;
+      const active = vi.spyOn(sessions, "get").mockImplementation((id) =>
+        Effect.succeedSome({
+          providerSession: makeProviderSession(id, startedAt),
+        } as ProviderAdapter.ProviderAdapterSessionRuntime),
+      );
+      const restartedTurn = yield* retry.pipe(
+        Effect.ensuring(Effect.sync(() => active.mockRestore())),
+      );
+      assert.equal(restartedTurn.delivery, "restarted");
       const restarted = yield* chat.restartCoordinator({ projectId: other });
       assert.notEqual(restarted.coordinatorThreadId, sent.threadId);
       assert.equal(restarted.meta.coordinatorThreadId, restarted.coordinatorThreadId);
-      assert.equal((yield* send("f")).threadId, restarted.coordinatorThreadId);
+      const last = yield* send("f");
+      assert.equal(last.threadId, restarted.coordinatorThreadId);
+      yield* meta.patch({
+        projectId: other,
+        pausedAt: "now",
+        options: { allowCrossProjectChat: false },
+      });
+      yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text','Updated') WHERE message_id=${sent.messageId}`;
+      assert.deepEqual(yield* send("a"), sent);
+      assert.deepEqual(yield* retry, restartedTurn);
+      assert.equal(
+        (yield* chat.listCrossProjectMessages({
+          projectId: other,
+          targetThreadId: sent.threadId,
+        })).find((m) => m.messageId === sent.messageId)?.bodyPreview,
+        "Updated",
+      );
+      yield* Effect.flip(
+        chat.sendToProject({
+          caller: lead,
+          targetProjectId: other,
+          message: "Conflict",
+          clientRequestId: "a",
+        }),
+      );
+      yield* Effect.flip(chat.restartCoordinator({ projectId: other }));
+      yield* sql`DELETE FROM pts_cross_project_messages WHERE message_id=${last.messageId}`;
+      const history = chat.listCrossProjectMessages({
+        projectId: other,
+        targetThreadId: last.threadId,
+      });
+      assert.equal((yield* history)[0]?.bodyPreview, "Check project");
+      yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id=${last.messageId}`;
+      assert.isEmpty(yield* history);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id=${sent.threadId}`;
+      assert.isEmpty(yield* chat.listCrossProjectMessages({ projectId: other }));
     }).pipe(Effect.provide(testLayer)),
 );
 
@@ -1221,5 +1486,96 @@ it.effect("checks membership for MCP promotions and only retires registered work
       assert.include(yield* call(tool), { code: "invalid_request" });
     assert.lengthOf(yield* items.listItems({ projectId }), 1);
     yield* Effect.flip(board.wait(child, {}));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("persists draft scale before the first turn and rejects writes after deletion", () =>
+  Effect.gen(function* () {
+    const meta = yield* PtsProjectMetaService;
+    yield* meta.setThreadScale({ threadId: parentThreadId, scale: "swarm" });
+    yield* setup;
+    assert.equal((yield* meta.getThreadScale(parentThreadId)).scale, "swarm");
+    assert.include(
+      yield* (yield* Policy.GetProjectTurnContext)(projectId, parentThreadId),
+      "Work scale: swarm",
+    );
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id=${parentThreadId}`;
+    yield* Effect.flip(meta.setThreadScale({ threadId: parentThreadId, scale: "single" }));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("applies project settings to new threads, swarm records and per-turn context", () =>
+  Effect.gen(function* () {
+    const { orchestrator, board, spawn, tasks } = yield* setup;
+    const meta = yield* PtsProjectMetaService;
+    const settings = yield* PtsSettingsService;
+    yield* meta.patch({ projectId, options: { defaultWorktreeMode: "inherit" } });
+    yield* settings.patch({ defaultScale: "single", worktree: "branch" });
+    assert.equal(yield* meta.resolveWorktreeMode(projectId), "branch");
+    yield* settings.patch({ worktree: "share" });
+    assert.equal(yield* meta.resolveWorktreeMode(projectId), "share");
+    yield* meta.patch({
+      projectId,
+      instructions: "Keep tests",
+      initialGoal: "Ship",
+      options: { defaultWorktreeMode: "branch" },
+    });
+    yield* spawn("branch");
+    assert.equal((yield* board.listPosts(parentThreadId))[0]?.payload.worktreeMode, "branch");
+    const context = yield* Policy.GetProjectTurnContext;
+    assert.equal((yield* meta.getThreadScale(parentThreadId)).scale, "single");
+    assert.include(yield* context(projectId, parentThreadId), "Work scale: single");
+    yield* meta.setThreadScale({ threadId: parentThreadId, scale: "swarm" });
+    const expected =
+      "<project-context>\nKeep tests\nInitial goal: Ship\nWork scale: swarm\n</project-context>";
+    assert.equal(yield* context(projectId, parentThreadId), expected);
+    assert.equal(yield* context(projectId, parentThreadId), expected);
+    yield* meta.patch({ projectId, pausedAt: "now" });
+    const blocked = yield* Effect.flip(
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("new-paused"),
+        threadId: ThreadId.make("new-paused"),
+        projectId,
+        title: "New",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      }),
+    );
+    assert.equal(blocked._tag, "OrchestratorCommandRejectedError");
+    const fork = yield* Effect.flip(
+      orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork-paused"),
+        sourceThreadId: parentThreadId,
+        targetThreadId: ThreadId.make("fork-paused"),
+        sourcePoint: { type: "latest_stable" },
+        createdBy: "user",
+        creationSource: "web",
+      }),
+    );
+    const delegated = yield* Effect.flip(spawn("denied"));
+    for (const failure of [fork, delegated]) {
+      assert.instanceOf(failure, Orchestrator.OrchestratorCommandRejectedError);
+      assert.equal(failure.cause, "Project is paused.");
+    }
+    assert.lengthOf(yield* tasks, 1);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("continue-paused"),
+      threadId: parentThreadId,
+      messageId: MessageId.make("continue-paused"),
+      text: "Continue",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
   }).pipe(Effect.provide(testLayer)),
 );

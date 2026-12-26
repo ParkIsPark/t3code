@@ -6,7 +6,8 @@ import {
 } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { PtsPinnedArtifact } from "@t3tools/contracts/pts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PtsCrossProjectMessage, PtsPinnedArtifact } from "@t3tools/contracts/pts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronLeftIcon, CornerUpLeftIcon, XIcon } from "lucide-react";
@@ -20,6 +21,7 @@ import { textDirection } from "~/textDirection";
 import { usePtsUiStore } from "../../ptsUiStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useProjects } from "../../state/entities";
+import { useEnvironmentConnected } from "../../state/environments";
 import {
   ptsCrossProjectMessagesAtom,
   ptsProjectItemsAtom,
@@ -404,10 +406,9 @@ function ProjectSummary({ project }: { readonly project: EnvironmentProject }) {
 }
 
 function CrossProjectChat({ project }: { readonly project: EnvironmentProject }) {
-  const { environmentId } = project;
-  const gt = useGT();
-  const navigate = useNavigate();
-  const messages = useEnvironmentQueryData(ptsCrossProjectMessagesAtom(environmentId, project.id));
+  const messages = useEnvironmentQueryData(
+    ptsCrossProjectMessagesAtom(project.environmentId, project.id),
+  );
   if (messages === null) return null;
   if (messages.length === 0) {
     return (
@@ -416,58 +417,85 @@ function CrossProjectChat({ project }: { readonly project: EnvironmentProject })
       </PtsPanelNote>
     );
   }
-  const openThread = (threadId: ThreadId) =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
-    });
   return (
     <ul className="m-0 list-none p-0">
       {messages.map((message) => (
-        <li key={message.id} className="group/chat flex items-start hover:bg-accent/50">
-          <button
-            type="button"
-            onClick={() => openThread(message.targetThreadId)}
-            className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pl-3 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <span className="flex h-4 shrink-0 items-center">
-              <CrossProjectSenderIcon
-                environmentId={environmentId}
-                instanceId={message.senderProviderInstanceId}
-              />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                  <bdi>{message.sourceProjectTitle}</bdi> → <bdi>{project.title}</bdi>
-                </span>
-                <span className="shrink-0 text-2xs text-muted-foreground">
-                  <RelativeTime timestamp={message.createdAt} />
-                </span>
-              </span>
-              <span className="block truncate text-2xs text-muted-foreground" dir="auto">
-                {message.bodyPreview}
-              </span>
-            </span>
-          </button>
-          <span className="flex shrink-0 py-1 pr-2 pl-1 opacity-0 group-hover/chat:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  variant="ghost-muted"
-                  size="icon-micro"
-                  aria-label={gt`Open the thread it came from`}
-                  onClick={() => openThread(message.sourceThreadId)}
-                >
-                  <CornerUpLeftIcon />
-                </Button>
-              }
-              label={<T>Open the thread it came from</T>}
-            />
-          </span>
-        </li>
+        <CrossProjectChatRow key={message.id} project={project} message={message} />
       ))}
     </ul>
+  );
+}
+
+function CrossProjectChatRow(props: {
+  readonly project: EnvironmentProject;
+  readonly message: PtsCrossProjectMessage;
+}) {
+  const { project, message } = props;
+  const { environmentId } = project;
+  const gt = useGT();
+  const navigate = useNavigate();
+  const peerConnected = useEnvironmentConnected(message.sourceEnvironmentId);
+  // A linked machine's thread opens only while this client is connected to that machine itself.
+  const canOpenSource = message.sourceEnvironmentId === null || peerConnected;
+  const source =
+    message.sourceProjectTitle.trim() || message.sourceThreadTitle.trim() || gt`Another project`;
+  const openThread = (threadRef: ScopedThreadRef) =>
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  return (
+    <li className="group/chat flex items-start hover:bg-accent/50">
+      <button
+        type="button"
+        onClick={() => openThread(scopeThreadRef(environmentId, message.targetThreadId))}
+        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-1.5 pl-3 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <span className="flex h-4 shrink-0 items-center">
+          <CrossProjectSenderIcon
+            environmentId={environmentId}
+            instanceId={message.senderProviderInstanceId}
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className="min-w-0 flex-1 truncate text-xs text-foreground">
+              <bdi>{source}</bdi> → <bdi>{project.title}</bdi>
+            </span>
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              <RelativeTime timestamp={message.createdAt} />
+            </span>
+          </span>
+          <span className="block truncate text-2xs text-muted-foreground" dir="auto">
+            {message.bodyPreview}
+          </span>
+        </span>
+      </button>
+      {canOpenSource ? (
+        <span className="flex shrink-0 py-1 pr-2 pl-1 opacity-0 group-hover/chat:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost-muted"
+                size="icon-micro"
+                aria-label={gt`Open the thread it came from`}
+                onClick={() =>
+                  openThread(
+                    scopeThreadRef(
+                      message.sourceEnvironmentId ?? environmentId,
+                      message.sourceThreadId,
+                    ),
+                  )
+                }
+              >
+                <CornerUpLeftIcon />
+              </Button>
+            }
+            label={<T>Open the thread it came from</T>}
+          />
+        </span>
+      ) : null}
+    </li>
   );
 }
 

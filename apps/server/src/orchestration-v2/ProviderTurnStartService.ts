@@ -1,3 +1,4 @@
+import { GetProjectTurnContext } from "../pts/ProjectRuntimePolicy.ts";
 import {
   CommandId,
   RunId,
@@ -499,6 +500,7 @@ export const layer: Layer.Layer<
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const getProjectContext = yield* GetProjectTurnContext;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -2072,6 +2074,12 @@ export const layer: Layer.Layer<
             compactionMessageIds: compactionMessageIds(),
           });
       const turnContext = [
+        (manualResume && unsentResumeMessage === undefined) ||
+        goalCommand ||
+        isProviderCommand(providerMessage) ||
+        compactionMessageIds().has(run.userMessageId)
+          ? ""
+          : yield* getProjectContext(projection.thread.projectId, projection.thread.id),
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE

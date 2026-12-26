@@ -1,44 +1,26 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { PtsResourceSnapshot } from "@t3tools/contracts/pts";
 import { useNavigate } from "@tanstack/react-router";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { part, plural, T, useGT } from "gt-react";
 import { LockIcon } from "lucide-react";
 
-import { ptsResourcesAtom } from "../../state/pts";
-import { useEnvironmentQuerySelector } from "../../state/query";
+import { ptsLockSummaryAtom } from "../../state/pts";
+import { useEnvironmentQueryData } from "../../state/query";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const NAMED_LOCKS = 5;
 
-type SnapshotResult = AsyncResult.AsyncResult<PtsResourceSnapshot, unknown>;
-const snapshotOf = (result: SnapshotResult) => AsyncResult.getOrElse(result, () => null);
-
-// Each picks a plain value, so the chip sits still while the load figures around it move.
-const selectBusStatus = (result: SnapshotResult) => snapshotOf(result)?.locks.status ?? null;
-const selectLockNames = (result: SnapshotResult) =>
-  snapshotOf(result)
-    ?.locks.locks.map((lock) => lock.resource)
-    .join("\n") ?? "";
-const selectOverBudget = (result: SnapshotResult) =>
-  (snapshotOf(result)?.budget.warnings.length ?? 0) > 0;
-
 /** A way to the resources page that says how many shared resources are locked right now. */
 export function PtsLockStatusChip({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const resources = ptsResourcesAtom(environmentId);
-  const status = useEnvironmentQuerySelector(resources, selectBusStatus);
-  const lockNames = useEnvironmentQuerySelector(resources, selectLockNames);
-  const overBudget = useEnvironmentQuerySelector(resources, selectOverBudget);
+  const summary = useEnvironmentQueryData(ptsLockSummaryAtom(environmentId));
   // Still loading, or a server from before this page.
-  if (status === null) return null;
+  if (summary === null) return null;
 
-  const offline = status === "offline";
-  const names = lockNames === "" ? [] : lockNames.split("\n");
-  const count = names.length;
-  const shownNames = names.slice(0, NAMED_LOCKS);
+  const { activeLockCount: count, overBudget } = summary;
+  const offline = summary.status === "offline";
+  const shownNames = summary.lockResources.slice(0, NAMED_LOCKS);
   const hiddenCount = count - shownNames.length;
   const page = gt`Resources and locks`;
   const state = offline

@@ -1,3 +1,7 @@
+import * as Settings from "./PtsSettingsService.ts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import type { PtsThreadScale, PtsWorkScale } from "@t3tools/contracts/pts";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Policy from "./ProjectRuntimePolicy.ts";
 import {
@@ -18,6 +22,11 @@ type MetaResult = Effect.Effect<PtsProjectMeta, PtsError>;
 export class PtsProjectMetaService extends Context.Service<
   PtsProjectMetaService,
   {
+    readonly resolveWorktreeMode: (
+      projectId: ProjectId,
+    ) => Effect.Effect<"branch" | "share", PtsError>;
+    readonly getThreadScale: (id: ThreadId) => Effect.Effect<PtsThreadScale, PtsError>;
+    readonly setThreadScale: (input: PtsThreadScale) => Effect.Effect<PtsThreadScale, PtsError>;
     readonly get: (projectId: ProjectId) => MetaResult;
     readonly patch: (input: PtsPatchProjectMeta) => MetaResult;
   }
@@ -38,6 +47,30 @@ const metaError = (cause: unknown) =>
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const settings = Option.getOrUndefined(yield* Effect.serviceOption(Settings.PtsSettingsService));
+  const getThreadScale = Effect.fn("PtsProjectMetaService.getThreadScale")(function* (
+    threadId: ThreadId,
+  ) {
+    const [row] = yield* sql<{
+      scale: PtsWorkScale | null;
+    }>`SELECT o.work_scale AS scale FROM orchestration_v2_projection_threads t LEFT JOIN pts_thread_options o USING(thread_id) WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+    if (!row) return yield* new PtsError({ message: "Thread not found." });
+    return {
+      threadId,
+      scale: row.scale ?? (settings ? (yield* settings.get()).defaultScale : ("auto" as const)),
+    };
+  }, Effect.mapError(metaError));
+  const setThreadScale = Effect.fn("PtsProjectMetaService.setThreadScale")(function* (
+    input: PtsThreadScale,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const rows = yield* sql`INSERT INTO pts_thread_options(thread_id,work_scale,updated_at)
+ SELECT ${input.threadId},${input.scale},${now}
+ WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=${input.threadId} AND deleted_at IS NOT NULL)
+ ON CONFLICT(thread_id) DO UPDATE SET work_scale=excluded.work_scale,updated_at=excluded.updated_at RETURNING thread_id`;
+    if (!rows.length) return yield* new PtsError({ message: "Thread not found." });
+    return input;
+  }, Effect.mapError(metaError));
   const notify = yield* Policy.NotifyPtsProjectPolicyChanged;
   const get = Effect.fn("PtsProjectMetaService.get")(function* (projectId: ProjectId) {
     const [row] = yield* sql<{
@@ -188,6 +221,22 @@ const make = Effect.gen(function* () {
         : effect,
     Effect.mapError(metaError),
   );
-  return PtsProjectMetaService.of({ get, patch });
+  const resolveWorktreeMode = Effect.fn("PtsProjectMetaService.resolveWorktreeMode")(function* (
+    projectId: ProjectId,
+  ) {
+    const mode = (yield* get(projectId)).options.defaultWorktreeMode;
+    return mode === "inherit"
+      ? settings
+        ? (yield* settings.get()).worktree
+        : ("share" as const)
+      : mode;
+  });
+  return PtsProjectMetaService.of({
+    resolveWorktreeMode,
+    get,
+    patch,
+    getThreadScale,
+    setThreadScale,
+  });
 });
 export const layer = Layer.effect(PtsProjectMetaService, make);

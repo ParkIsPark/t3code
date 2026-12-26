@@ -12,6 +12,7 @@ import * as ServerConfig from "../config.ts";
 export class PtsSettingsService extends Context.Service<
   PtsSettingsService,
   {
+    readonly revision: () => number;
     readonly get: () => Effect.Effect<PtsSwarmSettings, PtsError>;
     readonly patch: (patch: PtsSettingsPatch) => Effect.Effect<PtsSwarmSettings, PtsError>;
   }
@@ -27,6 +28,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const filePath = path.join(stateDir, "pts-settings.json");
+  let revision = 0;
   const lock = yield* Semaphore.make(1);
   const get = Effect.fn("PtsSettingsService.get")(
     function* () {
@@ -69,8 +71,9 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
       Effect.mapError((cause) => new PtsError({ message: "Cannot save swarm settings.", cause })),
     );
+    revision++;
     return next;
   }, lock.withPermits(1));
-  return PtsSettingsService.of({ get, patch });
+  return PtsSettingsService.of({ get, patch, revision: () => revision });
 });
 export const layer = Layer.effect(PtsSettingsService, make);

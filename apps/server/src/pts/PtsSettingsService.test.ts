@@ -23,7 +23,6 @@ it.effect("persists validated nested patches separately from upstream server set
           maxCpuPercent: 90,
           estimatedSessionRamMb: 1024,
           estimatedLocalModelVramMb: 8192,
-          agentBusAddress: "codex:t3code-ui",
         },
         language: "en",
         defaultScale: "auto",
@@ -48,16 +47,12 @@ it.effect("persists validated nested patches separately from upstream server set
       }
       yield* fs.writeFileString(
         path.join(config.stateDir, "pts-settings.json"),
-        '{"maxWorking":7}',
+        '{"maxWorking":7,"resources":{"agentBusAddress":"codex:spoof"}}',
       );
       assert.deepEqual(yield* settings.get(), { ...defaults, maxWorking: 7 });
       yield* settings.patch({ translate: { model: "local" }, resources: { maxRamPercent: 80 } });
       yield* settings.patch({ resources: { enforcementMode: "block" } });
-      assert.equal(
-        (yield* Effect.flip(settings.patch({ resources: { agentBusAddress: "bus:generate" } })))
-          ._tag,
-        "PtsError",
-      );
+
       assert.equal(
         (yield* Effect.flip(settings.patch({ resources: { maxRamPercent: 96 } })))._tag,
         "PtsError",

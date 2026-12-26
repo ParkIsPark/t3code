@@ -4078,43 +4078,53 @@ export const layerWithOptions = (
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
-                  Effect.gen(function* () {
-                    const budget = yield* checkSessionResourceBudget({
+                  Effect.acquireUseRelease(
+                    checkSessionResourceBudget({
                       threadId: input.threadId,
                       driver: adapter.driver,
                       model: input.modelSelection.model,
-                    });
-                    if (!budget.allowed)
-                      return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
-                        driver: adapter.driver,
-                        providerSessionId: input.providerSessionId,
-                        cause: `Session blocked by resource budget. ${budget.warnings.join(" ")}`,
-                      });
-                    if (budget.warnings.length)
-                      yield* Effect.logWarning("Session resource budget warning", budget.warnings);
-                    return yield* adapter.openSession({
-                      threadId: input.threadId,
-                      providerSessionId: input.providerSessionId,
-                      modelSelection: input.modelSelection,
-                      runtimePolicy: input.runtimePolicy,
-                      initialTurnAllowsPromptSuggestions:
-                        input.initialTurnAllowsPromptSuggestions === true,
-                      promptSuggestions: promptSuggestionsEnabled,
-                      backgroundCompaction: backgroundCompactionEnabled,
-                      ...(input.resumeFromSession === undefined
-                        ? {}
-                        : { resumeFromSession: input.resumeFromSession }),
-                      ...(input.initialNativeThreadId === undefined
-                        ? {}
-                        : { initialNativeThreadId: input.initialNativeThreadId }),
-                      ...(input.initialProviderItemIdentityVersion === undefined
-                        ? {}
-                        : {
-                            initialProviderItemIdentityVersion:
-                              input.initialProviderItemIdentityVersion,
-                          }),
-                    });
-                  }),
+                    }),
+                    (budget) =>
+                      Effect.gen(function* () {
+                        if (!budget.allowed)
+                          return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
+                            driver: adapter.driver,
+                            providerSessionId: input.providerSessionId,
+                            cause: `Session blocked by resource budget. ${budget.warnings.join(" ")}`,
+                          });
+                        if (budget.warnings.length)
+                          yield* Effect.logWarning(
+                            "Session resource budget warning",
+                            budget.warnings,
+                          );
+                        return yield* adapter.openSession({
+                          threadId: input.threadId,
+                          providerSessionId: input.providerSessionId,
+                          modelSelection: input.modelSelection,
+                          runtimePolicy: input.runtimePolicy,
+                          initialTurnAllowsPromptSuggestions:
+                            input.initialTurnAllowsPromptSuggestions === true,
+                          promptSuggestions: promptSuggestionsEnabled,
+                          backgroundCompaction: backgroundCompactionEnabled,
+                          ...(input.resumeFromSession === undefined
+                            ? {}
+                            : { resumeFromSession: input.resumeFromSession }),
+                          ...(input.initialNativeThreadId === undefined
+                            ? {}
+                            : { initialNativeThreadId: input.initialNativeThreadId }),
+                          ...(input.initialProviderItemIdentityVersion === undefined
+                            ? {}
+                            : {
+                                initialProviderItemIdentityVersion:
+                                  input.initialProviderItemIdentityVersion,
+                              }),
+                        });
+                      }),
+                    (budget, exit) =>
+                      (Exit.isSuccess(exit) ? budget.settle : undefined) ??
+                      budget.release ??
+                      Effect.void,
+                  ),
                   requestIdleRelease && adapter.requiresInstallationWhileRunning
                     ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
                     : undefined,

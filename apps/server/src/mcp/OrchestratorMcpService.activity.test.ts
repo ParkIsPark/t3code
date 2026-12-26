@@ -1155,7 +1155,44 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           .sendToThread(makeScope(), { threadId: foreignThreadId, message: "blocked" })
           .pipe(Effect.flip);
         expect(blocked.message).toBe("Target project is paused.");
+        const peer = yield* service
+          .sendToThread(
+            {
+              ...makeScope(),
+              thread: undefined,
+              client: { sessionId: "remote", label: "laptop", access: "full-access", linked: true },
+            },
+            { threadId: foreignThreadId, message: "linked" },
+          )
+          .pipe(Effect.flip);
+        expect(peer.message).toBe("Target project is paused.");
         yield* sql`DELETE FROM pts_projects WHERE project_id=${foreignProjectId}`;
+        const remote = yield* service.sendToThread(
+          {
+            ...makeScope(),
+            thread: undefined,
+            client: {
+              sessionId: "remote",
+              label: "laptop",
+              access: "full-access",
+              linked: true,
+              senderThread: {
+                environmentId: EnvironmentId.make("peer"),
+                threadId: parentThreadId,
+                title: "Peer",
+              },
+            },
+          },
+          { threadId: foreignThreadId, message: "Linked progress" },
+        );
+        expect(
+          yield* sql`SELECT source_project_id,sender_provider_instance_id FROM pts_cross_project_messages WHERE message_id=${remote.messageId}`,
+        ).toEqual([
+          {
+            source_project_id: "linked:peer:" + parentThreadId,
+            sender_provider_instance_id: "linked",
+          },
+        ]);
 
         parentRuns = [];
         yield* service.readThread(makeScope(), { threadId: foreignThreadId });

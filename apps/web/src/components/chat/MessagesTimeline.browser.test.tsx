@@ -36,7 +36,7 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { findAssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
@@ -114,6 +114,19 @@ vi.mock(import("~/state/query"), async (original) => ({
     refresh: () => {},
   })) as never,
 }));
+
+const crossProject = vi.hoisted(() => ({
+  messages: null as Atom.Atom<AsyncResult.AsyncResult<unknown>> | null,
+}));
+vi.mock(import("~/state/pts"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    ptsCrossProjectMessagesAtom: ((...args) =>
+      crossProject.messages ??
+      actual.ptsCrossProjectMessagesAtom(...args)) as typeof actual.ptsCrossProjectMessagesAtom,
+  };
+});
 
 const stubbedAsset = vi.hoisted(() => ({ url: "", failed: false }));
 vi.mock(import("~/assets/assetUrls"), async (original) => {
@@ -1756,6 +1769,42 @@ describe("MessagesTimeline automation prompts", () => {
 
 const SENDER_THREAD_ID = ThreadId.make("thread-sender");
 const AGENT_MESSAGE = "Review finished\n\nThe migration drops the index before backfilling it.";
+
+it("says where the user's own message from another project came from, unfolded", async () => {
+  setup();
+  const onOpenThread = vi.fn();
+  const sourceThreadId = ThreadId.make("thread-elsewhere");
+  using _workspace = vi
+    .spyOn(environmentThreadShells, "threadWorkspaceAtom")
+    .mockReturnValue(Atom.make({ projectId: "project-here", worktreePath: null }) as never);
+  crossProject.messages = Atom.make(
+    AsyncResult.success([
+      {
+        messageId: "message-1",
+        sourceEnvironmentId: null,
+        sourceProjectId: "project-elsewhere",
+        sourceProjectTitle: "Billing",
+        sourceThreadId,
+        sourceThreadTitle: "Invoices",
+        senderProviderInstanceId: null,
+        senderModel: null,
+        senderLabel: "User",
+      },
+    ]),
+  );
+  onTestFinished(() => {
+    crossProject.messages = null;
+  });
+  await using screen = await renderTimeline(
+    [message("Ship the totals first."), message("Written here.", {}, "message-2")],
+    { onOpenThread },
+  );
+  expect(screen.text().split("Ship the totals first.")).toHaveLength(2);
+  expect(screen.text().split("You sent from Billing · Invoices")).toHaveLength(2);
+  expect(screen.buttons(/^Show (more|less)$|^Reply$/)).toHaveLength(0);
+  await click(screen.button("Billing · Invoices"));
+  expect(onOpenThread).toHaveBeenCalledWith(sourceThreadId, ENVIRONMENT_ID);
+});
 
 describe("MessagesTimeline agent messages", () => {
   it("folds a message from another agent into a one-line preview", async () => {

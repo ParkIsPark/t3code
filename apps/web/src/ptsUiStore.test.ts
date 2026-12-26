@@ -60,7 +60,7 @@ describe("saved project view state", () => {
     store.setBoardShowKorean(true);
     store.setOpenThread("env-1:project-1", threadRef.threadId);
     store.setThreadSubView(threadKey, "swarm");
-    store.setThreadScale(threadKey, "single");
+    store.setDraftScale(threadRef.threadId, "single");
     store.revealSeq(threadKey, threadRef.threadId, 7);
     store.setOpenDocument({
       environmentId,
@@ -76,7 +76,7 @@ describe("saved project view state", () => {
       openThreadByProjectKey: { "env-1:project-1": "thread-center" },
       threadSubViewByKey: { [threadKey]: "swarm" },
       swarmTabByKey: { [threadKey]: "board" },
-      threadScaleByKey: { [threadKey]: "single" },
+      draftScaleByThreadId: { [threadRef.threadId]: "single" },
     });
   });
 
@@ -93,7 +93,7 @@ describe("saved project view state", () => {
     );
     expect(restored.boardShowKorean).toBe(true);
     expect(restored.threadSubViewByKey).toEqual({ [threadKey]: "swarm" });
-    expect(restored.threadScaleByKey).toEqual({});
+    expect(restored.draftScaleByThreadId).toEqual({});
   });
 
   it("starts from the defaults when the saved state is unreadable", () => {

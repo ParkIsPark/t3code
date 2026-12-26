@@ -3,12 +3,22 @@ import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Layer from "effect/Layer";
+import * as ProjectPolicy from "../src/pts/ProjectRuntimePolicy.ts";
+import * as PtsSettings from "../src/pts/PtsSettingsService.ts";
+import * as ServerConfig from "../src/config.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Provider turn startup", () => {
+  const turnContext = ProjectPolicy.layerTurnContext.pipe(
+    Layer.provide(PtsSettings.layer),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "pts-resume-" })),
+    Layer.provide(NodeServices.layer),
+    Layer.orDie,
+  );
   const story = Story.make({
     name: "provider-turn-start",
     providers: { codex: { supportsResumeTurn: true } },
@@ -18,10 +28,17 @@ describe("Spec: Provider turn startup", () => {
     "continues the original request with native acceptance = %s",
     (accepted) => {
       const thread = Thread.ref("manual-continuation");
-      return story(
+      return Story.make({
+        name: "project-continuation",
+        turnContext,
+        providers: { codex: { supportsResumeTurn: true } },
+      })(
         Story.when(Thread.create(thread)),
         Story.when(Thread.send(thread, "Original request")),
-        Story.call(Provider.startTurn, { threadId: thread, text: "Original request" }),
+        Story.call(Provider.startTurn, {
+          threadId: thread,
+          text: /<project-context>[\s\S]*Original request$/,
+        }),
         Story.succeed(Provider.startTurn),
         Story.emit(Provider.turnRunning(thread)),
         Story.emit(Provider.turnInterrupted(thread, accepted ? {} : { promptDropped: true })),
@@ -62,8 +79,10 @@ describe("Spec: Provider turn startup", () => {
 
   it.effect("gives actionable guidance when native resume needs a new message", () => {
     const thread = Thread.ref("resume-unsupported");
-    return Story.make({ name: "resume-unsupported" })(
-      Story.runningTurn(thread, "Original request"),
+    return Story.make({ name: "resume-unsupported", turnContext })(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "Original request")),
+      Story.turnStarts(thread, /<project-context>[\s\S]*Original request$/),
       Story.emit(Provider.turnInterrupted(thread)),
       Story.when(Thread.continue(thread)),
       Story.runs(thread, ["interrupted", "failed"]),

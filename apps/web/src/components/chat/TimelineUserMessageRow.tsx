@@ -724,11 +724,13 @@ function UserTimelineRow({
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   const { origin: crossProjectOrigin, projectId: activeThreadProjectId } = useCrossProjectOrigin({
     environmentId: ctx.activeThreadEnvironmentId,
-    threadRef: folded ? ctx.threadRef : null,
+    threadRef: ctx.threadRef,
     senderRef,
     senderTitle,
     messageId: row.message.id,
   });
+  // The user's own message sent from another project keeps its full bubble under the origin line.
+  const foldedOrigin = folded ? crossProjectOrigin : null;
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
   const annotationImages = new Map(
@@ -1145,7 +1147,7 @@ function UserTimelineRow({
     </div>
   );
   const footerActions =
-    !folded || expanded || crossProjectOrigin !== null ? (
+    !folded || expanded || foldedOrigin !== null ? (
       <div
         className={cn(
           "flex justify-end",
@@ -1181,6 +1183,7 @@ function UserTimelineRow({
         <CrossProjectOriginLine
           environmentId={ctx.activeThreadEnvironmentId}
           origin={crossProjectOrigin}
+          author={folded ? undefined : author}
           onOpenSource={
             canOpenThreads
               ? () =>
@@ -1192,7 +1195,9 @@ function UserTimelineRow({
       {mediaAboveText ? (
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
-          <MessageAuthorHeading>{author}</MessageAuthorHeading>
+          {crossProjectOrigin === null ? (
+            <MessageAuthorHeading>{author}</MessageAuthorHeading>
+          ) : null}
           {mediaBlock}
         </div>
       ) : null}
@@ -1201,7 +1206,9 @@ function UserTimelineRow({
           className="flex max-w-[80%] flex-col items-end gap-1"
           onCopyCapture={onBodyCopyCapture}
         >
-          {mediaAboveText ? null : <MessageAuthorHeading>{author}</MessageAuthorHeading>}
+          {mediaAboveText || crossProjectOrigin !== null ? null : (
+            <MessageAuthorHeading>{author}</MessageAuthorHeading>
+          )}
           <UserFileCards
             files={otherUserFiles}
             copyMarkdownFor={fileCopyMarkdown}
@@ -1219,7 +1226,7 @@ function UserTimelineRow({
             ? guestBubbleClassName(false)
             : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
-          folded && expanded && crossProjectOrigin === null && "w-full",
+          folded && expanded && foldedOrigin === null && "w-full",
         )}
         data-user-message-bubble=""
       >
@@ -1233,7 +1240,7 @@ function UserTimelineRow({
                 : gt`${{ name: userMessage.guestName }} (guest)`}
           </MessageAuthorHeading>
         )}
-        {crossProjectOrigin !== null ? (
+        {foldedOrigin !== null ? (
           expanded ? null : (
             <CrossProjectMessagePreview text={composerFileLinksToPlainText(plainText)} />
           )
@@ -1254,17 +1261,14 @@ function UserTimelineRow({
         ) : null}
         {/* Find reads the DOM, so a folded message stays mounted but hidden while find is open. */}
         {!folded || expanded || ctx.findActive ? (
-          <div className={cn(folded && !crossProjectOrigin && FOLDED_BODY_CLIP_CLASS_NAME)}>
+          <div className={cn(folded && !foldedOrigin && FOLDED_BODY_CLIP_CLASS_NAME)}>
             <div
               ref={folded ? revealFoldRef : undefined}
               hidden={folded && !expanded}
               dir={markdownProseDirection(resolvedContext.text)}
               className={cn(
-                folded && (crossProjectOrigin === null ? "px-3 pb-3" : "px-3 pt-3"),
-                folded &&
-                  crossProjectOrigin === null &&
-                  !ctx.findActive &&
-                  "max-h-96 overflow-auto",
+                folded && (foldedOrigin === null ? "px-3 pb-3" : "px-3 pt-3"),
+                folded && foldedOrigin === null && !ctx.findActive && "max-h-96 overflow-auto",
               )}
             >
               {!mediaAboveText && mediaBlock}
@@ -1403,11 +1407,11 @@ function UserTimelineRow({
             </div>
           </div>
         ) : null}
-        {crossProjectOrigin !== null ? (
+        {foldedOrigin !== null ? (
           <CrossProjectMessageActions
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
-            origin={crossProjectOrigin}
+            origin={foldedOrigin}
             projectId={activeThreadProjectId}
             threadRef={ctx.threadRef}
           />

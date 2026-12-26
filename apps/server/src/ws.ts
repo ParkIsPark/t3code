@@ -3588,6 +3588,8 @@ const layerWsRpc = (
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const ptsTranslator = PtsTranslation.makeTranslator({
+          bus: ptsBus,
+          resources: ptsResources,
           settings: serverSettings,
           generators: textGenerators,
         });
@@ -3780,6 +3782,9 @@ const layerWsRpc = (
           [WS_METHODS.ptsRecordDecision]: (input) => ptsItems.recordDecision(input),
           [WS_METHODS.ptsListItems]: (input) => ptsItems.listItems(input),
           [WS_METHODS.ptsGetSettings]: () => ptsSettings.get(),
+          [WS_METHODS.ptsGetThreadScale]: ({ threadId }) => ptsMeta.getThreadScale(threadId),
+          [WS_METHODS.ptsSetThreadScale]: (input) => ptsMeta.setThreadScale(input),
+          [WS_METHODS.ptsGetLockSummary]: () => ptsResources.getLockSummary(),
           [WS_METHODS.ptsGetResources]: () => ptsResources.getSnapshot(),
           [WS_METHODS.ptsAcquireLock]: (input) => ptsBus.acquireLock(input),
           [WS_METHODS.ptsReleaseLock]: (input) => ptsBus.releaseLock(input),

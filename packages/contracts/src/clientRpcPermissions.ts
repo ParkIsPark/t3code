@@ -28,6 +28,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.ptsUnpromote]: AuthOrchestrationOperateScope,
   [WS_METHODS.ptsRestore]: AuthOrchestrationOperateScope,
   [WS_METHODS.ptsRecordDecision]: AuthOrchestrationOperateScope,
+  [WS_METHODS.ptsSetThreadScale]: AuthOrchestrationOperateScope,
   [WS_METHODS.ptsAcquireLock]: AuthOrchestrationOperateScope,
   [WS_METHODS.ptsReleaseLock]: AuthOrchestrationOperateScope,
   [WS_METHODS.ptsRequestLockRelease]: AuthOrchestrationOperateScope,

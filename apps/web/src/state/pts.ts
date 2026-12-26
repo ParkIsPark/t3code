@@ -62,6 +62,17 @@ const ptsResourcesAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAto
   refreshIntervalMs: 5_000,
 });
 
+const ptsLockSummaryAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:pts:lock-summary",
+  tag: WS_METHODS.ptsGetLockSummary,
+  refreshIntervalMs: 10_000,
+});
+
+const ptsThreadScaleAtomFamily = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:pts:thread-scale",
+  tag: WS_METHODS.ptsGetThreadScale,
+});
+
 // Queries are cached by their exact input, so readers and refreshes both build it here.
 export const ptsBoardPostsAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
   ptsBoardPostsAtomFamily({ environmentId, input: { threadId } });
@@ -88,6 +99,12 @@ export const ptsProjectUsageAtom = (environmentId: EnvironmentId, projectId: Pro
 /** The machine's load, its session budget, and every agent-bus lock on it. */
 export const ptsResourcesAtom = (environmentId: EnvironmentId) =>
   ptsResourcesAtomFamily({ environmentId, input: {} });
+/** What is locked, without the load figures, for views that stay on screen. */
+export const ptsLockSummaryAtom = (environmentId: EnvironmentId) =>
+  ptsLockSummaryAtomFamily({ environmentId, input: {} });
+/** The scale picked for a thread, or the machine's default until one is. */
+export const ptsThreadScaleAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  ptsThreadScaleAtomFamily({ environmentId, input: { threadId } });
 
 const refreshItems = (
   { environmentId }: { readonly environmentId: EnvironmentId },
@@ -169,6 +186,10 @@ export const ptsPatchSettings = createEnvironmentRpcCommand(connectionAtomRuntim
           : awaitAtomResult(registry, ptsResourcesAtom(environmentId), { refresh: true }).pipe(
               Effect.ignore,
             ),
+        // Its over-budget mark follows the same limits.
+        input.resources === undefined
+          ? Effect.void
+          : Effect.sync(() => registry.refresh(ptsLockSummaryAtom(environmentId))),
       ],
       { concurrency: "unbounded", discard: true },
     ),
@@ -177,7 +198,11 @@ export const ptsPatchSettings = createEnvironmentRpcCommand(connectionAtomRuntim
 const refreshResources = (
   { environmentId }: { readonly environmentId: EnvironmentId },
   registry: AtomRegistry.AtomRegistry,
-) => Effect.sync(() => registry.refresh(ptsResourcesAtom(environmentId)));
+) =>
+  Effect.sync(() => {
+    registry.refresh(ptsResourcesAtom(environmentId));
+    registry.refresh(ptsLockSummaryAtom(environmentId));
+  });
 
 export const ptsAcquireLock = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:pts:acquire-lock",
@@ -195,6 +220,24 @@ export const ptsRequestLockRelease = createEnvironmentRpcCommand(connectionAtomR
   label: "environment-data:pts:request-lock-release",
   tag: WS_METHODS.ptsRequestLockRelease,
   onSuccess: refreshResources,
+});
+
+export const ptsSetThreadScale = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:pts:set-thread-scale",
+  tag: WS_METHODS.ptsSetThreadScale,
+  scheduler,
+  concurrency: {
+    mode: "serial",
+    key: ({ environmentId, input }) => `scale:${environmentId}:${input.threadId}`,
+  },
+  // Settles once the saved value is readable, so the picker never flashes the old one. A draft
+  // saves before its thread exists, when nothing has read the scale and reading it would fail.
+  onSuccess: ({ environmentId, input }, registry) => {
+    const scale = ptsThreadScaleAtom(environmentId, input.threadId);
+    return registry.getNodes().has(scale)
+      ? awaitAtomResult(registry, scale, { refresh: true }).pipe(Effect.ignore)
+      : Effect.void;
+  },
 });
 
 export const ptsSendCrossProjectMessage = createEnvironmentRpcCommand(connectionAtomRuntime, {

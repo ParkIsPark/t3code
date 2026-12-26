@@ -45,6 +45,18 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 describe("RPC authorization scopes", () => {
   it("allows resource observation without granting lock operations", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetResources)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetLockSummary)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetThreadScale)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsSetThreadScale)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.ptsSetThreadScale]).toBe(
+      AuthOrchestrationOperateScope,
+    );
     expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.ptsGetResources)).toBe(false);
     for (const method of [
       WS_METHODS.ptsAcquireLock,

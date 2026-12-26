@@ -1659,6 +1659,7 @@ it.effect("checks the resource budget only for cold starts and can retry after a
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     let checks = 0;
+    const finalized: string[] = [];
     yield* Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1681,6 +1682,7 @@ it.effect("checks the resource budget only for cold starts and can retry after a
       const runtime = yield* open;
       assert.strictEqual(yield* open, runtime);
       assert.equal(checks, 2);
+      assert.deepEqual(finalized, ["release", "settle"]);
       assert.equal((yield* Ref.get(state)).openCount, 1);
     }).pipe(
       Effect.provide(layerTest({ state, idleTimeoutMs: 60000 })),
@@ -1689,7 +1691,16 @@ it.effect("checks the resource budget only for cold starts and can retry after a
           assert.equal(input.threadId, "thread-budget");
           assert.equal(input.driver, CODEX_DRIVER);
           assert.equal(input.model, modelSelection.model);
-          return { allowed: ++checks === 2, warnings: ["Projected RAM exceeds limit."] };
+          return {
+            allowed: ++checks === 2,
+            warnings: ["Projected RAM exceeds limit."],
+            release: Effect.sync(() => {
+              finalized.push("release");
+            }),
+            settle: Effect.sync(() => {
+              finalized.push("settle");
+            }),
+          };
         }),
       ),
     );
@@ -1762,6 +1773,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
     const mcpConfigs = yield* Ref.make<
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >([]);
+    let released = 0;
     const handshakeStarted = yield* Deferred.make<void>();
     const holdHandshake = yield* Ref.make(true);
     const effect = Effect.gen(function* () {
@@ -1791,7 +1803,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       assert.isDefined(yield* registry.resolve(token!));
 
       yield* Fiber.interrupt(opening);
-
+      assert.equal(released, 1);
       assert.equal((yield* Ref.get(state)).closeCount, 1);
       assert.isUndefined(yield* registry.resolve(token!));
       assert.isUndefined(yield* mcpSessions.read(threadId));
@@ -1799,6 +1811,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
 
       yield* Ref.set(holdHandshake, false);
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      assert.equal(released, 2);
       const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
       const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(replacementToken);
@@ -1825,6 +1838,15 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
               ),
             ),
           spawnBeforeOpen: true,
+        }),
+      ),
+      Effect.provideService(CheckSessionResourceBudget, () =>
+        Effect.succeed({
+          allowed: true,
+          warnings: [],
+          release: Effect.sync(() => {
+            released++;
+          }),
         }),
       ),
     );

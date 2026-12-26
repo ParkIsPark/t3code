@@ -9,6 +9,7 @@ const migrations = [
     "PtsCrossProjectChat",
     Effect.promise(() => import("./PtsMigrations/002_PtsCrossProjectChat.ts")),
   ],
+  [3, "PtsThreadOptions", Effect.promise(() => import("./PtsMigrations/003_PtsThreadOptions.ts"))],
 ] as const;
 const loader: Migrator.Loader<never> = Effect.succeed(migrations);
 export const PTS_BUILD_MIGRATION_HEAD = Math.max(...migrations.map(([id]) => id));

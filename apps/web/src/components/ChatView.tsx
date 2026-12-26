@@ -4756,8 +4756,10 @@ export default function ChatView(props: ChatViewProps) {
                                   trailing={
                                     isServerThread ? (
                                       <PtsComposerScaleSelect
+                                        key={threadId}
                                         environmentId={environmentId}
-                                        threadKey={routeThreadKey}
+                                        threadId={threadId}
+                                        isServerThread={isServerThread}
                                         className="ms-auto"
                                       />
                                     ) : (
@@ -4778,8 +4780,10 @@ export default function ChatView(props: ChatViewProps) {
                                           onRuntimeModeChange={handleRuntimeModeChangeStable}
                                         />
                                         <PtsComposerScaleSelect
+                                          key={threadId}
                                           environmentId={environmentId}
-                                          threadKey={routeThreadKey}
+                                          threadId={threadId}
+                                          isServerThread={isServerThread}
                                         />
                                       </>
                                     )
@@ -4789,8 +4793,10 @@ export default function ChatView(props: ChatViewProps) {
                             ) : !embedded && activeProject !== null && !showProviderSubagentBar ? (
                               <div className="pointer-events-auto flex items-center justify-end px-2.5 pt-1.5">
                                 <PtsComposerScaleSelect
+                                  key={threadId}
                                   environmentId={environmentId}
-                                  threadKey={routeThreadKey}
+                                  threadId={threadId}
+                                  isServerThread={isServerThread}
                                 />
                               </div>
                             ) : null}

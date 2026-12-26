@@ -80,7 +80,7 @@ function makeHostProbes(options: HostProbeOptions = {}) {
       const exact = disksByPath[path];
       const resolved = exact
         ? { ...exact }
-        : { ...(path.endsWith("/worktrees") && worktreesDisk ? worktreesDisk : disk) };
+        : { ...(/[\\/]worktrees$/.test(path) && worktreesDisk ? worktreesDisk : disk) };
       if (deferredStatfs.has(path)) {
         return new Promise<DiskFixture>((resolve) => {
           deferredStatfs.set(path, () => resolve(resolved));
@@ -327,9 +327,14 @@ describe("HostResources.layer", () => {
 
   it.effect("keeps T3 pressure readable while discovery mounts are pending or stalled", () =>
     Effect.gen(function* () {
+      const config = yield* Config.ServerConfig;
       const rootStarted = yield* Deferred.make<void>();
       const stalledStarted = yield* Deferred.make<void>();
       const probes = makeHostProbes({
+        realPaths: {
+          [config.baseDir]: "/home/test/.t3",
+          [config.worktreesDir]: "/home/test/.t3/worktrees",
+        },
         worktreesDisk: { bavail: 4 * 1024 * 1024, blocks: 2048 * 1024 * 1024, bsize: 512 },
         deferredStatfsPaths: ["/"],
         hungStatfsPaths: ["/mnt/stalled-1", "/mnt/stalled-2"],
@@ -373,7 +378,7 @@ describe("HostResources.layer", () => {
           ),
         ),
       );
-    }),
+    }).pipe(Effect.provide(layerConfig)),
   );
 
   it.effect("bounds total optional disk probing to one shared deadline across slow mounts", () =>

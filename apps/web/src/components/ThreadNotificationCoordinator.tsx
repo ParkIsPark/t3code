@@ -9,11 +9,12 @@ import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-al
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   CircleAlertIcon,
@@ -45,6 +46,7 @@ import {
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  projectAllowsNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -57,6 +59,7 @@ import {
 } from "../sidebarProjectGrouping";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
+import { ptsProjectMetaAtom } from "../state/pts";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 
 interface NotificationState extends ThreadNotificationObservation {
@@ -85,6 +88,8 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
+  /** Projects with a thread at work, whose notification settings stay loaded; each value unmounts. */
+  readonly projectSettings: Map<ProjectId, () => void>;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -257,6 +262,19 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
+    // Settings that have not loaded, or a server without them, never hold an alert back.
+    const project = Option.getOrNull(
+      AsyncResult.value(registry.get(ptsProjectMetaAtom(environmentId, thread.projectId))),
+    );
+    if (
+      project !== null &&
+      !projectAllowsNotification(
+        project.options.notifications,
+        project.coordinatorThreadId === thread.id,
+        kind,
+      )
+    )
+      return;
     const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
       getClientSettings();
     // Only when needed quiets sounds and system notifications for finished turns; toasts are their own setting.
@@ -362,6 +380,20 @@ export function startThreadNotifications(
     }
   };
 
+  // Read again as each run starts, so an edit made on another client applies by its end.
+  const loadProjectSettings = (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    prior: NotificationState | undefined,
+    thread: OrchestrationV2ThreadShell,
+  ) => {
+    if (isAtRest(thread)) return;
+    const meta = ptsProjectMetaAtom(environmentId, thread.projectId);
+    if (!entry.projectSettings.has(thread.projectId)) {
+      entry.projectSettings.set(thread.projectId, registry.mount(meta));
+    } else if (prior !== undefined && isAtRest(prior.raw)) registry.refresh(meta);
+  };
+
   const observeThreads = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
@@ -399,6 +431,7 @@ export function startThreadNotifications(
         next.set(rawThread.id, prior);
         continue;
       }
+      loadProjectSettings(environmentId, entry, prior, rawThread);
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
@@ -458,6 +491,7 @@ export function startThreadNotifications(
     const entry: WatchedEnvironment = {
       previous: new Map(),
       reconnecting: false,
+      projectSettings: new Map(),
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
@@ -509,6 +543,7 @@ export function startThreadNotifications(
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();
+      for (const unmount of entry.projectSettings.values()) unmount();
       entry.gate.clear();
     };
     return entry;

@@ -1,5 +1,6 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PtsProjectOptions } from "@t3tools/contracts/pts";
+import * as Settings from "./PtsSettingsService.ts";
+import { PtsProjectOptions, type PtsWorkScale } from "@t3tools/contracts/pts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,12 +16,48 @@ export interface SessionBudgetInput {
   readonly model: string;
 }
 export const CheckSessionResourceBudget = Context.Reference<
-  (
-    input: SessionBudgetInput,
-  ) => Effect.Effect<{ readonly allowed: boolean; readonly warnings: ReadonlyArray<string> }>
+  (input: SessionBudgetInput) => Effect.Effect<{
+    readonly allowed: boolean;
+    readonly warnings: ReadonlyArray<string>;
+    readonly release?: Effect.Effect<void>;
+    readonly settle?: Effect.Effect<void>;
+  }>
 >("t3/pts/CheckSessionResourceBudget", {
   defaultValue: () => () => Effect.succeed({ allowed: true, warnings: [] }),
 });
+export const GetProjectTurnContext = Context.Reference<
+  (projectId: ProjectId, threadId: ThreadId) => Effect.Effect<string>
+>("t3/pts/GetProjectTurnContext", { defaultValue: () => () => Effect.succeed("") });
+export const layerTurnContext = Layer.effect(
+  GetProjectTurnContext,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const settings = yield* Settings.PtsSettingsService;
+    return Effect.fn("ProjectRuntimePolicy.getProjectTurnContext")(
+      function* (projectId: ProjectId, threadId: ThreadId) {
+        const [row] = yield* sql<{
+          instructions: string | null;
+          goal: string | null;
+          scale: PtsWorkScale | null;
+        }>`SELECT p.instructions,p.initial_goal AS goal,o.work_scale AS scale FROM orchestration_v2_projection_threads t LEFT JOIN pts_projects p ON p.project_id=t.project_id LEFT JOIN pts_thread_options o ON o.thread_id=t.thread_id WHERE t.thread_id=${threadId} AND t.project_id=${projectId}`.pipe(
+          NodeSqliteClient.readOnly,
+        );
+        if (!row) return "";
+        const scale = row.scale ?? (yield* settings.get()).defaultScale;
+        return [
+          "<project-context>",
+          row.instructions?.trim(),
+          row.goal?.trim() ? "Initial goal: " + row.goal.trim() : "",
+          "Work scale: " + scale,
+          "</project-context>",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      },
+      Effect.catch(() => Effect.logWarning("Cannot load project context.").pipe(Effect.as(""))),
+    );
+  }),
+);
 export const IsProjectPaused = Context.Reference<Lookup<boolean>>("t3/pts/IsProjectPaused", {
   defaultValue: () => () => Effect.succeed(false),
 });
