@@ -1,0 +1,651 @@
+import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import { ThreadCommandExecutor } from "../orchestration-v2/ThreadCommandExecutor.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as Handlers from "../mcp/toolkits/pts/handlers.ts";
+import { PtsToolkit } from "../mcp/toolkits/pts/tools.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Replay from "../../testkit/ProviderReplayHarness.ts";
+import * as ServerConfig from "../config.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as Registry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Board from "./PtsBoardService.ts";
+import * as Items from "./PtsProjectItemService.ts";
+import * as Pts from "./layer.ts";
+
+const projectId = ProjectId.make("project:wake");
+const parentThreadId = ThreadId.make("thread:wake-parent");
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider calls during board waits"),
+} as ProviderAdapter.ProviderAdapter["Service"];
+
+const runtime = (config: ServerConfig.ServerConfig["Service"]) => {
+  const databaseLayer = Sqlite.layerFromPath(config.dbPath).pipe(Layer.provide(NodeServices.layer));
+  const replay = Replay.layerWithRegistry({ name: "pts" }, Registry.layerFromAdapters([adapter]), {
+    databaseLayer,
+    runEffectWorker: false,
+  });
+  return Pts.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(replay, databaseLayer, ServerConfig.layer(config), NodeServices.layer),
+    ),
+  );
+};
+
+const setup = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES (${projectId},'Board',${process.cwd()},'[]',${now},${now})`;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const events = yield* EventSink.EventSinkV2;
+  const board = yield* Board.PtsBoardService;
+  const items = yield* Items.PtsProjectItemService;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create-wake-parent"),
+    threadId: parentThreadId,
+    projectId,
+    title: "Parent",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("start-wake-parent"),
+    threadId: parentThreadId,
+    messageId: MessageId.make("message:wake-parent"),
+    text: "Delegate the work",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const parentRun = (yield* orchestrator.getThreadRecords(parentThreadId, ["runs"])).runs[0]!;
+
+  const lead = (yield* orchestrator.getThreadShell(parentThreadId))!;
+  const tasks = orchestrator
+    .getThreadRecords(parentThreadId, ["subagents"])
+    .pipe(Effect.map((r) => r.subagents));
+  const spawn = Effect.fn("test.spawn")(function* (
+    handle: string,
+    { register = true, restricted = false } = {},
+  ) {
+    yield* orchestrator.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("spawn-" + handle),
+      parentThreadId,
+      parentRunId: parentRun.id,
+      parentNodeId: parentRun.rootNodeId!,
+      task: handle,
+      completionWake: "always",
+      modelSelection,
+      runtimeMode: restricted ? "approval-required" : "full-access",
+      interactionMode: restricted ? "plan" : "default",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const id = (yield* tasks).find((task) => task.prompt === handle)!.childThreadId!;
+    if (register)
+      yield* board.post(lead, {
+        kind: "spawn",
+        body: handle,
+        payload: { handle, childThreadId: id },
+      });
+    return (yield* orchestrator.getThreadShell(id))!;
+  });
+  const finish = Effect.fn("test.finish")(function* (
+    threadId: ThreadId,
+    status: "completed" | "failed" | "cancelled" | "interrupted",
+  ) {
+    const now = yield* DateTime.now;
+    const latest = (yield* orchestrator.getThreadShell(threadId))!.latestRunId;
+    const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.find(
+      (r) => r.id === latest,
+    )!;
+    yield* events.write({
+      commandId: CommandId.make("command:runtime-reconcile:" + run.id),
+      events: [
+        {
+          id: EventId.make("event:end:" + run.id),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status, startedAt: now, completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.recoverDelegatedTask(threadId);
+  });
+  return { board, items, spawn, finish, tasks, orchestrator, lead };
+});
+
+const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "pts-test-" }).pipe(
+  Layer.provide(NodeServices.layer),
+);
+const testLayer = Layer.unwrap(Effect.map(ServerConfig.ServerConfig, runtime)).pipe(
+  Layer.provide(configLayer),
+);
+it.effect(
+  "keeps the parent asleep through a worker wait and wakes it once after the mentioned worker finishes",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const saved = yield* Effect.gen(function* () {
+        const { board, items, spawn, finish, tasks, orchestrator } = yield* setup;
+        const ui = yield* spawn("ui");
+        const api = yield* spawn("api");
+        const wait = yield* board.wait(ui, {});
+        assert.isTrue(wait.waited);
+        if (wait.seq === null) return assert.fail("Expected a wait post");
+        yield* finish(ui.id, "completed");
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isTrue(yield* board.hasActiveWait(ui.id, ui.activeRunId!));
+        assert.isNull((yield* tasks).find((t) => t.childThreadId === ui.id)!.result);
+        const parent = yield* orchestrator.getThreadRecords(parentThreadId, [
+          "runs",
+          "contextTransfers",
+        ]);
+        assert.isNotOk(parent.runs[0]!.delegatedCompletion?.delivery);
+        assert.isFalse(parent.contextTransfers.some((t) => t.type === "subagent_result"));
+        const mention = yield* board.post(api, {
+          kind: "decision",
+          body: "Use streams",
+          summaryKo: "스트림 사용",
+          toHandles: ["ui"],
+        });
+        assert.deepEqual(mention.woken, ["ui"]);
+        assert.isFalse(yield* board.hasActiveWait(ui.id, ui.activeRunId!));
+        assert.deepEqual(
+          (yield* board.listPosts(parentThreadId, wait.seq)).map((p) => p.seq),
+          [mention.seq],
+        );
+        assert.lengthOf(yield* tasks, 2);
+        const awake = (yield* orchestrator.getThreadShell(ui.id))!;
+        assert.notEqual(awake.latestRunId, ui.latestRunId);
+        assert.deepEqual(
+          (yield* board.read(awake, {})).posts.map((p) => p.seq),
+          [mention.seq],
+        );
+        assert.isEmpty((yield* board.read(awake, {})).posts);
+        assert.equal((yield* board.read(awake, { seqs: [wait.seq] })).posts[0]?.kind, "wait");
+        yield* board.post(awake, { kind: "done", body: "Done" });
+        yield* finish(ui.id, "completed");
+        assert.equal((yield* tasks).find((t) => t.childThreadId === ui.id)?.status, "completed");
+        assert.lengthOf(yield* tasks, 2);
+        assert.isOk(
+          (yield* orchestrator.getThreadRecords(parentThreadId, ["runs"])).runs[0]
+            ?.delegatedCompletion?.delivery,
+        );
+        const source = { threadId: parentThreadId, seq: mention.seq };
+        const promoted = yield* items.promote(source);
+        assert.equal(promoted.body, "스트림 사용");
+        assert.deepEqual(yield* items.promote(source), promoted);
+        yield* items.unpromote(source);
+        assert.isEmpty(yield* items.listItems({ projectId }));
+        assert.deepEqual(yield* items.restore(promoted), promoted);
+        yield* items.unpromote(source);
+        assert.deepEqual(yield* items.promote(source), promoted);
+        for (const title of ["첫째", "둘째"]) yield* items.recordDecision({ projectId, title });
+        return promoted;
+      }).pipe(Effect.provide(runtime(config)));
+      yield* Effect.gen(function* () {
+        const items = yield* Items.PtsProjectItemService;
+        const all = yield* items.listItems({ projectId });
+        assert.lengthOf(all, 3);
+        assert.deepInclude(all, saved);
+      }).pipe(Effect.provide(runtime(config)));
+    }).pipe(Effect.provide(configLayer)),
+);
+
+it.effect(
+  "settles failed and cancelled waits, explicit releases and flags repeated exchanges",
+  () =>
+    Effect.gen(function* () {
+      const { board, spawn, finish, tasks } = yield* setup;
+      for (const status of ["failed", "interrupted", "cancelled", "completed"] as const) {
+        const worker = yield* spawn(status);
+        yield* board.wait(worker, {});
+        yield* finish(worker.id, status);
+        if (status === "completed") yield* board.clearWait(worker.id);
+        assert.equal((yield* tasks).find((t) => t.childThreadId === worker.id)?.status, status);
+      }
+      const a = yield* spawn("a");
+      const b = yield* spawn("b");
+      const c = yield* spawn("c");
+      assert.isTrue(
+        yield* Effect.flip(board.post(a, { kind: "message", body: "x".repeat(8001) })).pipe(
+          Effect.map((e) => e._tag === "PtsError"),
+        ),
+      );
+      for (let i = 0; i < 7; i++) {
+        yield* board.post(c, { kind: "message", toHandles: ["a"], body: "Unrelated" });
+        const result = yield* board.post(i % 2 ? b : a, {
+          kind: "message",
+          body: "Again",
+          toHandles: [i % 2 ? "a" : "b"],
+        });
+        assert.equal(result.escalated, i === 6);
+      }
+      assert.isTrue((yield* board.read(b, { maxTokens: 128 })).truncated);
+      yield* board.wait(a, {});
+      assert.isTrue(yield* board.hasActiveWait(a.id, a.activeRunId!));
+      const finding = yield* board.post(a, { kind: "finding", body: "Benchmark finished" });
+      assert.isFalse(yield* board.hasActiveWait(a.id, a.activeRunId!));
+      const next = yield* board.post(b, { kind: "message", body: "Thanks", toHandles: ["a"] });
+      assert.isFalse(next.escalated);
+      assert.isEmpty(next.woken);
+      assert.equal(next.seq, finding.seq + 1);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each(["stop", "cancel"])(
+  "settles a completed wait on %s and drops a wake already in transit",
+  (handle) => {
+    const controller = Quiescence.makeController();
+    return Effect.gen(function* () {
+      const { board, lead, spawn, finish, tasks, orchestrator } = yield* setup;
+      const child = yield* spawn(handle);
+      yield* board.wait(child, {});
+      yield* finish(child.id, "completed");
+      const task = (yield* tasks).find((t) => t.childThreadId === child.id)!;
+      assert.isNull(task.result);
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const entered = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const send = threads.sendToThread;
+      const spy = vi
+        .spyOn(threads, "sendToThread")
+        .mockImplementation((input) =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+            Effect.andThen(send(input)),
+          ),
+        );
+      yield* Effect.gen(function* () {
+        const wake = yield* board
+          .post(lead, { kind: "message", body: "Wake", toHandles: [handle] })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        const command = {
+          type: "thread.stop" as const,
+          commandId: CommandId.make("stop-" + handle),
+          threadId: child.id,
+          stopDelegatedTasks: false,
+        };
+        if (handle === "cancel") {
+          yield* orchestrator.cancelDelegatedTask({
+            parentThreadId,
+            taskId: task.id,
+            command,
+            stopDescendants: () => Effect.void,
+          });
+        } else yield* orchestrator.dispatch(command);
+        yield* controller.awaitIdle;
+        assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+        const before = yield* orchestrator.getThreadRecords(child.id, ["runs", "messages"]);
+        yield* Deferred.succeed(resume, undefined);
+        const result = yield* Fiber.join(wake);
+        yield* controller.awaitIdle;
+        assert.isEmpty(result.woken);
+        assert.isNull(result.warning);
+        const after = yield* orchestrator.getThreadRecords(child.id, ["runs", "messages"]);
+        assert.deepEqual(after.runs, before.runs);
+        assert.deepEqual(after.messages, before.messages);
+        assert.isFalse(after.runs.some((run) => run.queueHeld));
+        assert.lengthOf(yield* tasks, 1);
+        const settled = (yield* tasks).find((t) => t.id === task.id)!;
+        assert.isNotNull(settled.completedAt);
+        if (handle === "cancel") {
+          assert.equal(settled.cancelledRunId, child.activeRunId);
+          assert.equal(settled.status, "interrupted");
+          assert.equal(settled.completionDelivery?.state, "disposed");
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+    }).pipe(
+      Effect.provide(testLayer),
+      Effect.provideService(Quiescence.Quiescence, controller.tracker),
+    );
+  },
+);
+
+it.effect(
+  "keeps a wait visible throughout delivery and never restores a concurrently cleared wait",
+  () =>
+    Effect.gen(function* () {
+      const { board, lead, spawn, finish, tasks, orchestrator } = yield* setup;
+      const child = yield* spawn("worker");
+      yield* board.wait(child, {});
+      yield* finish(child.id, "completed");
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      let attempts = 0;
+      const testBoard = yield* Board.PtsBoardService.pipe(
+        Effect.provide(Layer.fresh(Board.layer)),
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          ...threads,
+          sendToThread: () =>
+            Effect.gen(function* () {
+              assert.isTrue(
+                yield* board.hasActiveWait(child.id, child.activeRunId!).pipe(Effect.orDie),
+              );
+              yield* orchestrator.recoverDelegatedTask(child.id);
+              assert.isNull((yield* tasks)[0]!.result);
+              if (++attempts === 2) yield* board.clearWait(child.id).pipe(Effect.orDie);
+              return yield* new ThreadManagement.ThreadManagementProjectionLoadError({
+                projectId,
+                threadId: child.id,
+                cause: "temporary",
+              });
+            }),
+        }),
+      );
+      const mention = testBoard.post(lead, {
+        kind: "message",
+        body: "Wake",
+        toHandles: ["worker"],
+      });
+      assert.isEmpty((yield* mention).woken);
+      assert.isTrue(yield* board.hasActiveWait(child.id, child.activeRunId!));
+      assert.isEmpty((yield* mention).woken);
+      assert.equal(attempts, 2);
+      assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("preserves a higher-mode worker's wait until an authorized sender wakes it", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn, finish, tasks } = yield* setup;
+    const child = yield* spawn("worker");
+    const planner = yield* spawn("planner", { restricted: true });
+    yield* board.wait(child, {});
+    yield* finish(child.id, "completed");
+    const mention = { kind: "message", toHandles: ["worker"], body: "Continue" } as const;
+    const denied = yield* board.post(planner, mention);
+    assert.equal(denied.warning, "Could not wake @worker. Permission denied.");
+    assert.isEmpty(denied.woken);
+    assert.isTrue(yield* board.hasActiveWait(child.id, child.activeRunId!));
+    assert.isNull((yield* tasks).find((t) => t.childThreadId === child.id)!.result);
+    assert.deepEqual((yield* board.post(lead, mention)).woken, ["worker"]);
+    assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each(["clear", "retire"])(
+  "serializes %s with a wake paused before dispatch",
+  (operation) =>
+    Effect.gen(function* () {
+      const { board, lead, spawn, finish, orchestrator } = yield* setup;
+      const child = yield* spawn("worker");
+      yield* board.wait(child, {});
+      yield* finish(child.id, "completed");
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const entered = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const events: string[] = [];
+      const send = threads.sendToThread;
+      const spy = vi.spyOn(threads, "sendToThread").mockImplementation((input) =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.andThen(send(input)),
+          Effect.tap(() => Effect.sync(() => events.push("sent"))),
+        ),
+      );
+      const mention = board.post(lead, { kind: "message", toHandles: ["worker"], body: "Wake" });
+      const release =
+        operation === "clear"
+          ? board.clearWait(child.id)
+          : Effect.asVoid(
+              board.post(lead, { kind: "retire", payload: { handle: "worker" }, body: "Retire" }),
+            );
+      yield* Effect.gen(function* () {
+        const waking = yield* mention.pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        const releasing = yield* release.pipe(
+          Effect.tap(() => Effect.sync(() => events.push(operation))),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.succeed(resume, undefined);
+        assert.deepEqual((yield* Fiber.join(waking)).woken, ["worker"]);
+        yield* Fiber.join(releasing);
+        assert.deepEqual(events, ["sent", operation]);
+        const latest = (yield* orchestrator.getThreadShell(child.id))!.latestRunId;
+        assert.notEqual(latest, child.activeRunId);
+        assert.isEmpty((yield* mention).woken);
+        assert.equal((yield* orchestrator.getThreadShell(child.id))!.latestRunId, latest);
+      }).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())));
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("blocks wake intake on the parent's in-flight delegated result snapshot", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn, finish, orchestrator, tasks } = yield* setup;
+    const child = yield* spawn("worker");
+    yield* board.wait(child, {});
+    yield* finish(child.id, "completed");
+    const store = yield* ProjectionStoreV2;
+    const executor = yield* ThreadCommandExecutor;
+    const snapshot = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const requested = yield* Deferred.make<ThreadId>();
+    const read = store.getDelegatedChildControls;
+    const readSpy = vi
+      .spyOn(store, "getDelegatedChildControls")
+      .mockImplementation((id, input) =>
+        read(id, input).pipe(
+          Effect.tap(() =>
+            Deferred.succeed(snapshot, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+          ),
+        ),
+      );
+    const recovery = yield* orchestrator.recoverDelegatedTask(child.id).pipe(Effect.forkChild);
+    yield* Deferred.await(snapshot);
+    const lock = executor.withLock;
+    const observe: typeof lock = (key, effect) =>
+      Deferred.succeed(requested, key).pipe(Effect.andThen(lock(key, effect)));
+    const lockSpy = vi.spyOn(executor, "withLock").mockImplementation(observe);
+    yield* Effect.gen(function* () {
+      const wake = yield* board
+        .post(lead, { kind: "message", toHandles: ["worker"], body: "Continue" })
+        .pipe(Effect.forkChild);
+      const firstLock = yield* Deferred.await(requested);
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(recovery);
+      assert.deepEqual((yield* Fiber.join(wake)).woken, ["worker"]);
+      assert.equal(firstLock, parentThreadId);
+      yield* orchestrator.recoverDelegatedTask(child.id);
+      assert.lengthOf(yield* tasks, 1);
+      assert.isNull((yield* tasks)[0]!.result);
+      yield* finish(child.id, "completed");
+      assert.equal((yield* tasks)[0]!.status, "completed");
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          readSpy.mockRestore();
+          lockSpy.mockRestore();
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("budgets UTF-8 reads and refuses to sleep past a direct or broadcast mention", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn } = yield* setup;
+    const child = yield* spawn("worker");
+    const start = yield* board.post(lead, { kind: "decision", body: "Initial" });
+    const direct = yield* board.post(lead, {
+      kind: "message",
+      toHandles: ["worker"],
+      body: "가".repeat(230),
+    });
+    const all = yield* board.post(lead, { kind: "message", toHandles: ["all"], body: "Everyone" });
+    for (const input of [{ seqs: [direct.seq] }, { sinceSeq: start.seq }]) {
+      const result = yield* board.read(child, { ...input, maxTokens: 128 });
+      assert.isTrue(result.truncated);
+      assert.equal(result.posts[0]?.seq, direct.seq);
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(result), "utf8"), 512);
+    }
+    const skipped = yield* board.wait(child, { sinceSeq: start.seq });
+    assert.isFalse(skipped.waited);
+    assert.equal(skipped.unreadMentions, 2);
+    assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+    assert.isEmpty(yield* board.listPosts(parentThreadId, all.seq));
+    assert.isTrue((yield* board.wait(child, { sinceSeq: all.seq })).waited);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("repairs blank titles, rolls back invalid writes and refuses missing projects", () =>
+  Effect.gen(function* () {
+    const { board, items, lead } = yield* setup;
+    const sql = yield* SqlClient.SqlClient;
+    const { seq } = yield* board.post(lead, {
+      kind: "decision",
+      body: "\n  \r\n  First line  \nSecond",
+    });
+    const source = { threadId: parentThreadId, seq };
+    const item = yield* items.promote(source);
+    assert.equal(item.title, "First line");
+    yield* sql`UPDATE pts_project_items SET title='' WHERE id=${item.id}`;
+    yield* Effect.flip(items.unpromote(source));
+    assert.lengthOf(
+      yield* sql`SELECT 1 FROM pts_project_items WHERE id=${item.id} AND removed_at IS NULL`,
+      1,
+    );
+    assert.deepEqual(yield* items.promote(source), item);
+    assert.deepEqual(yield* items.listItems({ projectId }), [item]);
+    yield* Effect.flip(
+      items.recordDecision({ projectId: ProjectId.make("missing"), title: "bad" }),
+    );
+    yield* sql`UPDATE projection_projects SET deleted_at='now' WHERE project_id=${projectId}`;
+    yield* Effect.flip(items.recordDecision({ projectId, title: "bad" }));
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "settles archived and deleted waits but preserves a worker on an unused-only delete",
+  () => {
+    const controller = Quiescence.makeController();
+    return Effect.gen(function* () {
+      const { board, lead, spawn, finish, orchestrator, tasks } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      for (const type of ["thread.archive", "thread.delete"] as const) {
+        const handle = type.slice(7);
+        const child = yield* spawn(handle);
+        const wait = yield* board.wait(child, {});
+        yield* finish(child.id, "completed");
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          threadId: child.id,
+          commandId: CommandId.make("keep-" + handle),
+          onlyIfUnused: true,
+        });
+        yield* controller.awaitIdle;
+        assert.isTrue(yield* board.hasActiveWait(child.id, child.activeRunId!));
+        assert.isNull((yield* tasks).find((t) => t.childThreadId === child.id)!.result);
+        yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId: child.id });
+        yield* controller.awaitIdle;
+        assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+        assert.isNotNull((yield* tasks).find((t) => t.childThreadId === child.id)!.completedAt);
+        yield* sql`INSERT INTO pts_board_waits(child_thread_id,parent_thread_id,run_id,board_seq,created_at)
+          VALUES(${child.id},${parentThreadId},${child.activeRunId},${wait.seq},'now')`;
+        const mention = yield* board.post(lead, {
+          kind: "message",
+          body: "Hello",
+          toHandles: [handle],
+        });
+        assert.isEmpty(mention.woken);
+        assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive-board"),
+        threadId: parentThreadId,
+      });
+      yield* Effect.flip(board.read(lead, {}));
+    }).pipe(
+      Effect.provide(testLayer),
+      Effect.provideService(Quiescence.Quiescence, controller.tracker),
+    );
+  },
+);
+
+it.effect("checks membership for MCP promotions and only retires registered workers", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn, items } = yield* setup;
+    const { seq } = yield* board.post(lead, { kind: "decision", body: "Test" });
+    const child = yield* spawn("pending", { register: false });
+    const retire = board.post(lead, {
+      kind: "retire",
+      payload: { handle: "pending" },
+      body: "Retire",
+    });
+    yield* Effect.flip(retire);
+    const call = Effect.fn("test.boardTool")(
+      function* (tool: "pts_board_promote" | "pts_board_unpromote") {
+        const toolkit = yield* PtsToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(Handlers.layer)),
+        );
+        const results = yield* toolkit.handle(tool, { seq }).pipe(Stream.unwrap, Stream.runCollect);
+        return results.at(-1)?.result;
+      },
+      Effect.provideService(McpInvocationContext, {
+        environmentId: EnvironmentId.make("local"),
+        requestNamespace: "test",
+        thread: { threadId: child.id, providerInstanceId: instanceId, providerSessionId: "test" },
+        client: undefined,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 0,
+      }),
+    );
+    for (const tool of ["pts_board_promote", "pts_board_unpromote"] as const)
+      assert.include(yield* call(tool), { code: "invalid_request" });
+    yield* board.post(lead, {
+      kind: "spawn",
+      payload: { handle: "pending", childThreadId: child.id },
+      body: "Register",
+    });
+    yield* Effect.flip(board.read({ ...child, projectId: ProjectId.make("other") }, {}));
+    assert.include(yield* call("pts_board_promote"), { title: "Test" });
+    yield* retire;
+    for (const tool of ["pts_board_promote", "pts_board_unpromote"] as const)
+      assert.include(yield* call(tool), { code: "invalid_request" });
+    assert.lengthOf(yield* items.listItems({ projectId }), 1);
+    yield* Effect.flip(board.wait(child, {}));
+  }).pipe(Effect.provide(testLayer)),
+);

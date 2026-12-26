@@ -1,0 +1,198 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { ProjectId, ThreadId } from "./baseSchemas.ts";
+
+export const PtsBoardPostKind = Schema.Literals([
+  "spawn",
+  "message",
+  "finding",
+  "decision",
+  "artifact",
+  "wait",
+  "done",
+  "retire",
+]);
+export type PtsBoardPostKind = typeof PtsBoardPostKind.Type;
+export const PtsProjectItemKind = Schema.Literals(["decision", "finding", "artifact"]);
+export type PtsProjectItemKind = typeof PtsProjectItemKind.Type;
+export const PtsWorktreeMode = Schema.Literals(["inherit", "branch", "share"]);
+export type PtsWorktreeMode = typeof PtsWorktreeMode.Type;
+
+const handle = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,64}$/));
+const seq = Schema.Int.check(Schema.isGreaterThan(0));
+const body = Schema.NonEmptyString.check(Schema.isMaxLength(8000));
+const title = Schema.NonEmptyString.check(Schema.isMaxLength(256));
+const payload = Schema.Struct({
+  handle: Schema.optionalKey(handle),
+  childThreadId: Schema.optionalKey(ThreadId),
+  group: Schema.optionalKey(title),
+  worktreeMode: Schema.optionalKey(PtsWorktreeMode),
+  worktreeName: Schema.optionalKey(title),
+  title: Schema.optionalKey(title),
+  path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
+});
+export const PtsBoardPost = Schema.Struct({
+  threadId: ThreadId,
+  seq,
+  kind: PtsBoardPostKind,
+  fromHandle: handle,
+  toHandles: Schema.Array(handle),
+  body,
+  payload,
+  lang: Schema.String,
+  summaryKo: Schema.NullOr(body),
+  translation: Schema.NullOr(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({ body: Schema.String, model: Schema.String, at: Schema.String }),
+    ),
+  ),
+  createdAt: Schema.String,
+});
+export type PtsBoardPost = typeof PtsBoardPost.Type;
+export const PtsProjectItem = Schema.Struct({
+  id: Schema.String,
+  projectId: ProjectId,
+  kind: PtsProjectItemKind,
+  title,
+  body: Schema.String,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  sourceSeq: Schema.NullOr(seq),
+  createdAt: Schema.String,
+  removedAt: Schema.NullOr(Schema.String),
+});
+export type PtsProjectItem = typeof PtsProjectItem.Type;
+
+const translationFields = {
+  when: Schema.Literals(["demand", "auto", "off"]),
+  model: title,
+  targets: Schema.Array(Schema.Literals(["board", "activity"])),
+  keepKoreanArtifacts: Schema.Boolean,
+};
+const settingsFields = {
+  language: Schema.Literals(["en", "user"]),
+  defaultScale: Schema.Literals(["auto", "single", "swarm"]),
+  maxWorking: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8 })),
+  retireAfterMinutes: Schema.Literals([5, 10, 30]),
+  pingPongLimit: Schema.Literals([2, 3, 5]),
+  review: Schema.Literals(["cross", "single", "skip-small"]),
+  worktree: Schema.Literals(["share", "branch"]),
+  promotable: Schema.Array(PtsProjectItemKind),
+  boardRetention: Schema.Literals(["thread", "summary-30d"]),
+};
+
+const translate = Schema.Struct({
+  when: translationFields.when.pipe(Schema.withDecodingDefault(Effect.succeed("demand" as const))),
+  model: translationFields.model.pipe(
+    Schema.withDecodingDefault(Effect.succeed("gemma-26b" as const)),
+  ),
+  targets: translationFields.targets.pipe(
+    Schema.withDecodingDefault(Effect.succeed(["board", "activity"] as const)),
+  ),
+  keepKoreanArtifacts: translationFields.keepKoreanArtifacts.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true as const)),
+  ),
+});
+export const PtsSwarmSettings = Schema.Struct({
+  language: settingsFields.language.pipe(Schema.withDecodingDefault(Effect.succeed("en" as const))),
+  translate: translate.pipe(Schema.withDecodingDefault(Effect.succeed({} as const))),
+  defaultScale: settingsFields.defaultScale.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto" as const)),
+  ),
+  maxWorking: settingsFields.maxWorking.pipe(
+    Schema.withDecodingDefault(Effect.succeed(4 as const)),
+  ),
+  retireAfterMinutes: settingsFields.retireAfterMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(10 as const)),
+  ),
+  pingPongLimit: settingsFields.pingPongLimit.pipe(
+    Schema.withDecodingDefault(Effect.succeed(3 as const)),
+  ),
+  review: settingsFields.review.pipe(Schema.withDecodingDefault(Effect.succeed("cross" as const))),
+  worktree: settingsFields.worktree.pipe(
+    Schema.withDecodingDefault(Effect.succeed("share" as const)),
+  ),
+  promotable: settingsFields.promotable.pipe(
+    Schema.withDecodingDefault(Effect.succeed(["decision", "finding", "artifact"] as const)),
+  ),
+  boardRetention: settingsFields.boardRetention.pipe(
+    Schema.withDecodingDefault(Effect.succeed("thread" as const)),
+  ),
+});
+export type PtsSwarmSettings = typeof PtsSwarmSettings.Type;
+export const PtsSettingsPatch = Schema.Struct({
+  language: Schema.optionalKey(settingsFields.language),
+  translate: Schema.optionalKey(
+    Schema.Struct({
+      when: Schema.optionalKey(translationFields.when),
+      model: Schema.optionalKey(translationFields.model),
+      targets: Schema.optionalKey(translationFields.targets),
+      keepKoreanArtifacts: Schema.optionalKey(translationFields.keepKoreanArtifacts),
+    }),
+  ),
+  defaultScale: Schema.optionalKey(settingsFields.defaultScale),
+  maxWorking: Schema.optionalKey(settingsFields.maxWorking),
+  retireAfterMinutes: Schema.optionalKey(settingsFields.retireAfterMinutes),
+  pingPongLimit: Schema.optionalKey(settingsFields.pingPongLimit),
+  review: Schema.optionalKey(settingsFields.review),
+  worktree: Schema.optionalKey(settingsFields.worktree),
+  promotable: Schema.optionalKey(settingsFields.promotable),
+  boardRetention: Schema.optionalKey(settingsFields.boardRetention),
+});
+export type PtsSettingsPatch = typeof PtsSettingsPatch.Type;
+
+export const PtsPostInput = Schema.Struct({
+  kind: Schema.Literals(["spawn", "message", "finding", "decision", "artifact", "done", "retire"]),
+  body,
+  toHandles: Schema.optionalKey(Schema.Array(handle).check(Schema.isMaxLength(32))),
+  payload: Schema.optionalKey(payload),
+  summaryKo: Schema.optionalKey(body),
+  lang: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(32))),
+});
+export const PtsPostResult = Schema.Struct({
+  seq,
+  escalated: Schema.Boolean,
+  warning: Schema.NullOr(Schema.String),
+  woken: Schema.Array(handle),
+});
+export const PtsReadInput = Schema.Struct({
+  seqs: Schema.optionalKey(Schema.Array(seq).check(Schema.isMaxLength(100))),
+  sinceSeq: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  maxTokens: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 128, maximum: 2000 })),
+  ),
+});
+export const PtsReadResult = Schema.Struct({
+  posts: Schema.Array(PtsBoardPost),
+  truncated: Schema.Boolean,
+});
+export const PtsWaitInput = Schema.Struct({
+  body: Schema.optionalKey(body),
+  sinceSeq: PtsReadInput.fields.sinceSeq,
+});
+export const PtsWaitResult = Schema.Struct({
+  waited: Schema.Boolean,
+  unreadMentions: Schema.Int,
+  seq: Schema.NullOr(seq),
+  message: Schema.String,
+});
+export const PtsSource = Schema.Struct({ seq });
+export const PtsBoardSource = Schema.Struct({ threadId: ThreadId, seq });
+export const PtsListPosts = Schema.Struct({
+  threadId: ThreadId,
+  sinceSeq: PtsReadInput.fields.sinceSeq,
+});
+export const PtsListItems = Schema.Struct({
+  projectId: ProjectId,
+  includeRemoved: Schema.optionalKey(Schema.Boolean),
+});
+export const PtsItemKey = Schema.Struct({ projectId: ProjectId, id: Schema.NonEmptyString });
+export const PtsRecordDecision = Schema.Struct({
+  projectId: ProjectId,
+  title,
+  body: Schema.optionalKey(body),
+});
+export class PtsError extends Schema.TaggedError<PtsError>()("PtsError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Defect()),
+}) {}

@@ -1896,6 +1896,9 @@ export function summarizeT3ToolCalls(
       }
       break;
     }
+    case "pts-board":
+      label = `PTS × ${selected.length}`;
+      break;
     case "thread-wait": {
       if (threadIds.every((value) => value !== undefined)) {
         const count = new Set(threadIds).size;

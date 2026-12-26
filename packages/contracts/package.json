@@ -58,6 +58,7 @@
     "./project": "./src/project.ts",
     "./projectClone": "./src/projectClone.ts",
     "./provider": "./src/provider.ts",
+    "./pts": "./src/pts.ts",
     "./providerInstance": "./src/providerInstance.ts",
     "./providerPolicy": "./src/providerPolicy.ts",
     "./providerRuntime": "./src/providerRuntime.ts",

@@ -167,6 +167,13 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import {
+  ClearBoardWait,
+  ExpectedBoardWait,
+  HasActiveBoardWait,
+  HasExactBoardWait,
+  PtsStaleBoardWakeError,
+} from "../pts/BoardWait.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
@@ -510,6 +517,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  PtsStaleBoardWakeError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -1077,6 +1085,11 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
+    // Server-delivered board mentions must serialize with the parent's result snapshot.
+    (command.creationSource === "server" &&
+      command.createdBy === "agent" &&
+      command.senderThreadId !== undefined &&
+      command.senderThreadId !== command.threadId) ||
     command.usageLimitContinuationOfRunId !== undefined
   );
 }
@@ -2032,6 +2045,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+  const hasActiveBoardWait = yield* HasActiveBoardWait;
+  const hasExactBoardWait = yield* HasExactBoardWait;
+  const clearBoardWait = yield* ClearBoardWait;
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const nextTurnItemOrdinal = (
@@ -17864,12 +17880,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return Effect.succeed(true);
     }
     const runIds = new Set(runs.map((run) => run.id));
-    return awaitsRecoveredQuestion(
-      child.thread.id,
-      resultRun,
-      taskCancelled,
-      child.runtimeRequests,
-    ).pipe(
+    const boardWait =
+      !taskCancelled && resultRun.status === "completed"
+        ? hasActiveBoardWait(child.thread.id, resultRun.id).pipe(
+            Effect.flatMap((active) =>
+              active
+                ? projectionStore
+                    .hasRunInterruptRequest(child.thread.id, resultRun.id)
+                    .pipe(Effect.map((requested) => !requested))
+                : Effect.succeed(false),
+            ),
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: child.thread.id, cause }),
+            ),
+          )
+        : Effect.succeed(false);
+    return boardWait.pipe(
+      Effect.flatMap((active) =>
+        active
+          ? Effect.succeed(true)
+          : awaitsRecoveredQuestion(
+              child.thread.id,
+              resultRun,
+              taskCancelled,
+              child.runtimeRequests,
+            ),
+      ),
       Effect.flatMap((waiting) =>
         waiting
           ? Effect.succeed(true)
@@ -19892,6 +19928,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    // Stop or cancellation may have cleared the wait while the sender restored the workspace.
+    if (command.type === "message.dispatch") {
+      const expected = yield* ExpectedBoardWait;
+      if (
+        expected?.childThreadId === command.threadId &&
+        !(yield* hasExactBoardWait(expected).pipe(mapDispatchError(command)))
+      ) {
+        return yield* new PtsStaleBoardWakeError();
+      }
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -20235,18 +20282,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Before releasing the thread lock, an accepted Stop must invalidate waiting retries, and a
   // committed move must drop the launch failure of the workspace it left.
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
-    const [command] = args;
+    const [command, , cancelledTask] = args;
     const dispatch = dispatchCommandWithReceipt(...args);
-    if (command.type !== "thread.stop" && command.type !== "thread.workspace.move") return dispatch;
+    if (
+      command.type !== "thread.stop" &&
+      command.type !== "thread.workspace.move" &&
+      command.type !== "thread.archive" &&
+      command.type !== "thread.delete"
+    )
+      return dispatch;
     return dispatch.pipe(
-      Effect.tap((result) => {
-        if (result.replayed) return Effect.void;
-        if (command.type === "thread.workspace.move") {
-          return worktreeSetupTracker.clearWorkspaceFailure(command.threadId);
-        }
-        rewindStarts.delete(command.threadId);
-        return worktreeSetupTracker.stopWorkspaceRetries(command.threadId);
-      }),
+      Effect.tap(
+        Effect.fnUntraced(function* (result: OrchestratorV2DispatchResult) {
+          if (result.replayed) return;
+          if (command.type === "thread.workspace.move") {
+            return yield* worktreeSetupTracker.clearWorkspaceFailure(command.threadId);
+          }
+          // An unused-only delete can succeed without deleting any thread. Cascades
+          // can likewise skip individual children. An idle Stop needs no event.
+          const releasedThreads =
+            command.type === "thread.stop"
+              ? [command.threadId]
+              : result.storedEvents.flatMap(({ event }) =>
+                  event.type === "thread.archived" || event.type === "thread.deleted"
+                    ? [event.threadId]
+                    : [],
+                );
+          for (const id of releasedThreads) {
+            const released = yield* clearBoardWait(id).pipe(mapDispatchError(command));
+            if (released && cancelledTask === undefined) {
+              yield* threadReactions.run(id, parentUpdates.run(id, updateDelegatedParentTask(id)));
+            }
+          }
+          if (command.type !== "thread.stop") return;
+          rewindStarts.delete(command.threadId);
+          yield* worktreeSetupTracker.stopWorkspaceRetries(command.threadId);
+        }),
+      ),
       Effect.uninterruptible,
     );
   };
@@ -21113,12 +21185,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (followUpRun !== undefined ||
               (child.thread.forkedFrom?.type === "node" &&
                 child.thread.forkedFrom.nodeId === input.taskId)) &&
-            (yield* awaitsRecoveredQuestion(
-              command.threadId,
-              awaitingRun,
-              false,
-              child.runtimeRequests,
-            ).pipe(mapDispatchError(command)))) ||
+            ((yield* hasActiveBoardWait(command.threadId, awaitingRun.id).pipe(
+              mapDispatchError(command),
+            )) ||
+              (yield* awaitsRecoveredQuestion(
+                command.threadId,
+                awaitingRun,
+                false,
+                child.runtimeRequests,
+              ).pipe(mapDispatchError(command))))) ||
           (followUpRun === undefined
             ? child.thread.forkedFrom?.type === "node" &&
               child.thread.forkedFrom.nodeId === input.taskId &&

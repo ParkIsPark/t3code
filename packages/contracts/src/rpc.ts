@@ -56,6 +56,7 @@ import {
   ChatGptHandoffInput,
   ChatGptHandoffState,
 } from "./providerSetup.ts";
+import * as Pts from "./pts.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -656,6 +657,15 @@ export const WS_METHODS = {
   deviceAction: "device.action",
 
   serverProbe: "server.probe",
+  ptsListPosts: "pts.listPosts",
+  ptsClearWait: "pts.clearWait",
+  ptsPromote: "pts.promote",
+  ptsUnpromote: "pts.unpromote",
+  ptsRestore: "pts.restore",
+  ptsRecordDecision: "pts.recordDecision",
+  ptsListItems: "pts.listItems",
+  ptsGetSettings: "pts.getSettings",
+  ptsPatchSettings: "pts.patchSettings",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -853,6 +863,52 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
     serverTime: Schema.optionalKey(IsoDateTime),
   }),
   error: EnvironmentAuthorizationError,
+});
+
+const WsPtsListPostsRpc = Rpc.make(WS_METHODS.ptsListPosts, {
+  payload: Pts.PtsListPosts,
+  success: Schema.Array(Pts.PtsBoardPost),
+  error: Pts.PtsError,
+});
+const WsPtsClearWaitRpc = Rpc.make(WS_METHODS.ptsClearWait, {
+  payload: Schema.Struct({ childThreadId: ThreadId }),
+  success: Schema.Void,
+  error: Pts.PtsError,
+});
+const WsPtsPromoteRpc = Rpc.make(WS_METHODS.ptsPromote, {
+  payload: Pts.PtsBoardSource,
+  success: Pts.PtsProjectItem,
+  error: Pts.PtsError,
+});
+const WsPtsUnpromoteRpc = Rpc.make(WS_METHODS.ptsUnpromote, {
+  payload: Pts.PtsBoardSource,
+  success: Pts.PtsProjectItem,
+  error: Pts.PtsError,
+});
+const WsPtsRestoreRpc = Rpc.make(WS_METHODS.ptsRestore, {
+  payload: Pts.PtsItemKey,
+  success: Pts.PtsProjectItem,
+  error: Pts.PtsError,
+});
+const WsPtsRecordDecisionRpc = Rpc.make(WS_METHODS.ptsRecordDecision, {
+  payload: Pts.PtsRecordDecision,
+  success: Pts.PtsProjectItem,
+  error: Pts.PtsError,
+});
+const WsPtsListItemsRpc = Rpc.make(WS_METHODS.ptsListItems, {
+  payload: Pts.PtsListItems,
+  success: Schema.Array(Pts.PtsProjectItem),
+  error: Pts.PtsError,
+});
+const WsPtsGetSettingsRpc = Rpc.make(WS_METHODS.ptsGetSettings, {
+  payload: Schema.Struct({}),
+  success: Pts.PtsSwarmSettings,
+  error: Pts.PtsError,
+});
+const WsPtsPatchSettingsRpc = Rpc.make(WS_METHODS.ptsPatchSettings, {
+  payload: Pts.PtsSettingsPatch,
+  success: Pts.PtsSwarmSettings,
+  error: Pts.PtsError,
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -2829,6 +2885,15 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssuesCommentsRpc,
   WsIssuesTemplatesRpc,
   WsIssuesCandidatesRpc,
+  WsPtsListPostsRpc,
+  WsPtsClearWaitRpc,
+  WsPtsPromoteRpc,
+  WsPtsUnpromoteRpc,
+  WsPtsRestoreRpc,
+  WsPtsRecordDecisionRpc,
+  WsPtsListItemsRpc,
+  WsPtsGetSettingsRpc,
+  WsPtsPatchSettingsRpc,
   WsIssuesLinkedThreadsRpc,
   WsIssuesCreateRpc,
   WsIssuesCommentRpc,

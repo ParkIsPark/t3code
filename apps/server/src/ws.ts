@@ -338,6 +338,9 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
+import * as PtsBoard from "./pts/PtsBoardService.ts";
+import * as PtsItems from "./pts/PtsProjectItemService.ts";
+import * as PtsSettings from "./pts/PtsSettingsService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -3501,6 +3504,9 @@ const layerWsRpc = (
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
+        const ptsBoard = yield* PtsBoard.PtsBoardService;
+        const ptsItems = yield* PtsItems.PtsProjectItemService;
+        const ptsSettings = yield* PtsSettings.PtsSettingsService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
         const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -3740,6 +3746,15 @@ const layerWsRpc = (
           [WS_METHODS.issuesComments]: (input) => issues.comments(input),
           [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
           [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
+          [WS_METHODS.ptsListPosts]: (input) => ptsBoard.listPosts(input.threadId, input.sinceSeq),
+          [WS_METHODS.ptsClearWait]: (input) => ptsBoard.clearWait(input.childThreadId),
+          [WS_METHODS.ptsPromote]: (input) => ptsItems.promote(input),
+          [WS_METHODS.ptsUnpromote]: (input) => ptsItems.unpromote(input),
+          [WS_METHODS.ptsRestore]: (input) => ptsItems.restore(input),
+          [WS_METHODS.ptsRecordDecision]: (input) => ptsItems.recordDecision(input),
+          [WS_METHODS.ptsListItems]: (input) => ptsItems.listItems(input),
+          [WS_METHODS.ptsGetSettings]: () => ptsSettings.get(),
+          [WS_METHODS.ptsPatchSettings]: (input) => ptsSettings.patch(input),
           [WS_METHODS.issuesLinkedThreads]: (input) => threadIssues.linkedThreads(input),
           [WS_METHODS.issuesCreate]: (input) => issues.create(input),
           [WS_METHODS.issuesComment]: (input) => issues.comment(input),
@@ -5310,6 +5325,9 @@ export const layer = Layer.unwrap(
     const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
+    const ptsBoard = yield* PtsBoard.PtsBoardService;
+    const ptsItems = yield* PtsItems.PtsProjectItemService;
+    const ptsSettings = yield* PtsSettings.PtsSettingsService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -5352,6 +5370,13 @@ export const layer = Layer.unwrap(
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(PtsBoard.PtsBoardService, ptsBoard),
+                  Layer.succeed(PtsItems.PtsProjectItemService, ptsItems),
+                  Layer.succeed(PtsSettings.PtsSettingsService, ptsSettings),
+                ),
+              ),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
               Layer.provide(
                 Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),

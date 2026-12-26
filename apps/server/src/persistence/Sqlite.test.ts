@@ -13,6 +13,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import { checkPtsMigrations, PTS_BUILD_MIGRATION_HEAD, runPtsMigrations } from "./PtsMigrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const makeRecordingSqliteClientLayer = () => {
@@ -153,41 +154,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
     }).pipe(Effect.provide(layerT3Home)),
   );
 
-  it.effect("refuses a migration committed only in the WAL without checkpointing it", () =>
-    Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      yield* migrateTo();
-      // Save a crash snapshot before closing the last connection checkpoints the WAL.
-      const { main, wal } = yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`PRAGMA journal_mode = WAL`;
-        const main = yield* fs.readFile(dbPath);
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+  it.effect.each([false, true])(
+    "refuses a migration committed only in the WAL without checkpointing it (PTS=%s)",
+    (pts) =>
+      Effect.gen(function* () {
+        const { dbPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* migrateTo();
+        // Save a crash snapshot before closing the last connection checkpoints the WAL.
+        const { main, wal } = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`PRAGMA journal_mode = WAL`;
+          if (pts) {
+            yield* runPtsMigrations();
+            yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+          }
+          const main = yield* fs.readFile(dbPath);
+          if (pts)
+            yield* sql`INSERT INTO pts_migrations (migration_id,name) VALUES (${PTS_BUILD_MIGRATION_HEAD + 1},'FutureInWal')`;
+          else
+            yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
           VALUES (${BUILD_MIGRATION_HEAD + 1}, 'FutureInWal')`;
-        return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
-      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
-      yield* fs.writeFile(dbPath, main);
-      yield* fs.writeFile(`${dbPath}-wal`, wal);
+          return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+        yield* fs.writeFile(dbPath, main);
+        yield* fs.writeFile(`${dbPath}-wal`, wal);
 
-      const recorded = makeRecordingSqliteClientLayer();
-      const failure = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfig.pipe(Layer.provide(recorded.layer))),
-        Effect.flip,
-      );
-      assert.include(failure.message, "FutureInWal");
-      expect(recorded.opened).toContainEqual(
-        expect.objectContaining({ filename: dbPath, readonly: true }),
-      );
-      expect(recorded.opened.some((config) => !config.readonly)).toBe(false);
-      assert.deepEqual(yield* fs.readFile(dbPath), main);
-      assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
-    }).pipe(Effect.provide(layerT3Home)),
+        const recorded = makeRecordingSqliteClientLayer();
+        const failure = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig.pipe(Layer.provide(recorded.layer))),
+          Effect.flip,
+        );
+        assert.include(failure.message, pts ? "Unsupported PTS migration history" : "FutureInWal");
+        expect(recorded.opened).toContainEqual(
+          expect.objectContaining({ filename: dbPath, readonly: true }),
+        );
+        expect(recorded.opened.some((config) => !config.readonly)).toBe(false);
+        assert.deepEqual(yield* fs.readFile(dbPath), main);
+        assert.deepEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
+      }).pipe(Effect.provide(layerT3Home)),
   );
-
   it.effect("opens a current T3 home while a running server owns it", () =>
     Effect.gen(function* () {
       yield* migrateTo();
+      // A fork CLI also needs ownership when only the PTS history is missing.
+      const latest = yield* checkPtsMigrations().pipe(
+        Effect.provide(SqlitePersistence.layerCliConfig),
+      );
+      assert.equal(latest, PTS_BUILD_MIGRATION_HEAD);
       yield* ownT3Home();
 
       yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));

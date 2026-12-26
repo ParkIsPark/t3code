@@ -19,6 +19,7 @@ export type T3McpToolSummaryAction =
   | "thread-list"
   | "thread-read"
   | "thread-send"
+  | "pts-board"
   | "thread-wait"
   | "thread-interrupt"
   | "workflow-stop"
@@ -252,6 +253,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_list: tool(["List", "Listing", "Listed", "T3 threads"], "thread-list"),
   t3_thread_read: tool(["Read", "Reading", "Read", "a T3 thread"], "thread-read"),
   t3_thread_send: tool(["Send", "Sending", "Sent", "to a T3 thread"], "thread-send"),
+  pts_board_post: tool(["Post", "Posting", "Posted", "to the swarm board"], "pts-board"),
+  pts_board_read: tool(["Read", "Reading", "Read", "the swarm board"], "pts-board"),
+  pts_board_wait: tool(["Wait", "Waiting", "Waited", "for a board mention"], "pts-board"),
+  pts_board_promote: tool(["Promote", "Promoting", "Promoted", "a board post"], "pts-board"),
+  pts_board_unpromote: tool(["Remove", "Removing", "Removed", "a promoted post"], "pts-board"),
   t3_thread_wait: tool(["Wait", "Waiting", "Waited", "for a T3 thread"], "thread-wait"),
   t3_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
