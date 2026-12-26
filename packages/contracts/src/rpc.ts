@@ -658,6 +658,10 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   ptsListPosts: "pts.listPosts",
+  ptsListProjectSwarms: "pts.listProjectSwarms",
+  ptsTranslatePosts: "pts.translatePosts",
+  ptsGetProjectMeta: "pts.getProjectMeta",
+  ptsPatchProjectMeta: "pts.patchProjectMeta",
   ptsClearWait: "pts.clearWait",
   ptsPromote: "pts.promote",
   ptsUnpromote: "pts.unpromote",
@@ -868,6 +872,26 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
 const WsPtsListPostsRpc = Rpc.make(WS_METHODS.ptsListPosts, {
   payload: Pts.PtsListPosts,
   success: Schema.Array(Pts.PtsBoardPost),
+  error: Pts.PtsError,
+});
+const WsPtsListProjectSwarmsRpc = Rpc.make(WS_METHODS.ptsListProjectSwarms, {
+  payload: Pts.PtsListProjectSwarms,
+  success: Schema.Array(Pts.PtsProjectSwarmSummary),
+  error: Pts.PtsError,
+});
+const WsPtsTranslatePostsRpc = Rpc.make(WS_METHODS.ptsTranslatePosts, {
+  payload: Pts.PtsTranslatePostsInput,
+  success: Pts.PtsTranslatePostsResult,
+  error: Pts.PtsError,
+});
+const WsPtsGetProjectMetaRpc = Rpc.make(WS_METHODS.ptsGetProjectMeta, {
+  payload: Pts.PtsGetProjectMeta,
+  success: Pts.PtsProjectMeta,
+  error: Pts.PtsError,
+});
+const WsPtsPatchProjectMetaRpc = Rpc.make(WS_METHODS.ptsPatchProjectMeta, {
+  payload: Pts.PtsPatchProjectMeta,
+  success: Pts.PtsProjectMeta,
   error: Pts.PtsError,
 });
 const WsPtsClearWaitRpc = Rpc.make(WS_METHODS.ptsClearWait, {
@@ -2886,6 +2910,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssuesTemplatesRpc,
   WsIssuesCandidatesRpc,
   WsPtsListPostsRpc,
+  WsPtsListProjectSwarmsRpc,
+  WsPtsTranslatePostsRpc,
+  WsPtsGetProjectMetaRpc,
+  WsPtsPatchProjectMetaRpc,
   WsPtsClearWaitRpc,
   WsPtsPromoteRpc,
   WsPtsUnpromoteRpc,

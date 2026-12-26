@@ -242,6 +242,7 @@ import {
 } from "../rightPanelStore";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import { ThreadPreviewMiniPlayerHost } from "./preview/ThreadPreviewMiniPlayerHost";
+import { PtsDocumentViewerOverlay, usePtsDocumentOpen } from "./pts/PtsDocumentViewerOverlay";
 import { useThreadPreviewCanvasSource } from "./preview/threadPreviewMiniPlayerState";
 import {
   createChatCanvasStore,
@@ -1381,6 +1382,7 @@ export default function ChatView(props: ChatViewProps) {
       ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
       : null;
   const activeProject = useProject(activeProjectRef);
+  const documentOpen = usePtsDocumentOpen(environmentId, activeProject?.id ?? null) && !embedded;
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const missingPath = missingWorkspacePath(serverRuntime?.lastError);
@@ -4289,6 +4291,7 @@ export default function ChatView(props: ChatViewProps) {
             />
             <div
               {...conversationArea}
+              inert={documentOpen}
               onPointerDownCapture={(event) => {
                 if (!event.isPrimary || event.button !== 0) return;
                 lockSelectionDuringTimelineDrag(composerOverlayElement, view);
@@ -4423,6 +4426,13 @@ export default function ChatView(props: ChatViewProps) {
                 />
               )}
             </div>
+            {embedded ? null : (
+              <PtsDocumentViewerOverlay
+                environmentId={environmentId}
+                projectId={activeProject?.id ?? null}
+                bottomInset={composerReservedHeight}
+              />
+            )}
 
             <div
               {...workspaceAreaProps(

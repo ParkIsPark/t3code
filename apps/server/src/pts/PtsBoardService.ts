@@ -1,4 +1,10 @@
-import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  type ProjectId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import {
   PtsBoardPost,
@@ -9,12 +15,17 @@ import {
   type PtsWaitResult,
   type PtsReadInput,
   type PtsReadResult,
+  type PtsProjectSwarmSummary,
+  type PtsTranslatePostsInput,
+  type PtsTranslatePostsResult,
 } from "@t3tools/contracts/pts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
@@ -22,6 +33,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as BoardWait from "./BoardWait.ts";
 import * as Settings from "./PtsSettingsService.ts";
+import { PtsPostTranslator } from "./PtsPostTranslator.ts";
 
 type Caller = Pick<
   OrchestrationV2ThreadShell,
@@ -42,6 +54,85 @@ const postRow = Schema.Struct({
   translation: Schema.NullOr(Schema.fromJsonString(PtsBoardPost.fields.translation)),
 });
 const decodePosts = Schema.decodeUnknownEffect(Schema.Array(postRow));
+const decodeLatestPost = Schema.decodeUnknownOption(postRow);
+const decodeActivity = Schema.decodeUnknownOption(
+  Schema.Struct({
+    kind: postRow.fields.kind,
+    fromHandle: postRow.fields.fromHandle,
+    toHandles: postRow.fields.toHandles,
+    payload: postRow.fields.payload,
+  }),
+);
+
+interface ActivityRow {
+  threadId: ThreadId;
+  seq: number;
+  kind: string;
+  fromHandle: string;
+  toHandles: string;
+  payload: string;
+  createdAt: string;
+  liveChildId: ThreadId | null;
+  runStatus: string | null;
+  waitingId: ThreadId | null;
+}
+
+const countWorkers = Effect.fn("PtsBoardService.countWorkers")(function* (
+  posts: readonly ActivityRow[],
+) {
+  const workers = new Map<
+    string,
+    { childThreadId: ThreadId; spawn: ActivityRow; done: boolean; retired: boolean }
+  >();
+  for (const row of posts) {
+    const post = decodeActivity(row);
+    if (Option.isNone(post)) {
+      yield* Effect.logWarning("Ignoring invalid PTS activity", {
+        threadId: row.threadId,
+        seq: row.seq,
+      });
+      continue;
+    }
+    const { kind, fromHandle, payload } = post.value;
+    const author = workers.get(fromHandle);
+    if (author) author.done = kind === "done";
+    if (kind === "spawn" && payload.handle && payload.childThreadId)
+      workers.set(payload.handle, {
+        childThreadId: payload.childThreadId,
+        spawn: row,
+        done: false,
+        retired: false,
+      });
+    if (kind === "retire") {
+      const target = workers.get(payload.handle ?? fromHandle);
+      if (target) target.retired = true;
+    }
+  }
+  const activeWaitChildThreadIds: ThreadId[] = [];
+  const statuses = new Map<ThreadId, PtsProjectSwarmSummary["workerStatuses"][ThreadId]>();
+  for (const { childThreadId, spawn, done, retired } of workers.values()) {
+    if (retired || !spawn.liveChildId) statuses.set(childThreadId, "retired");
+    else if (spawn.waitingId) statuses.set(childThreadId, "waiting");
+    else if (!done && spawn.runStatus && spawn.runStatus !== "completed")
+      statuses.set(childThreadId, "working");
+    else statuses.set(childThreadId, "done");
+  }
+  const counts = { working: 0, waiting: 0, done: 0, retired: 0 };
+  for (const [childThreadId, status] of statuses) {
+    counts[status]++;
+    if (status === "waiting") activeWaitChildThreadIds.push(childThreadId);
+  }
+  return {
+    workerStatuses: Object.fromEntries(statuses),
+    totalWorkers: statuses.size,
+    workingWorkers: counts.working,
+    waitingWorkers: counts.waiting,
+    activeWaitChildThreadIds,
+    doneWorkers: counts.done,
+    retiredWorkers: counts.retired,
+    hasActiveSwarm: counts.working + counts.waiting > 0,
+  };
+});
 interface WaitRow {
   childThreadId: ThreadId;
   runId: RunId;
@@ -77,6 +168,12 @@ export class PtsBoardService extends Context.Service<
       threadId: ThreadId,
       sinceSeq?: number,
     ) => Effect.Effect<readonly PtsBoardPost[], PtsError>;
+    readonly listProjectSwarms: (
+      projectId: ProjectId,
+    ) => Effect.Effect<readonly PtsProjectSwarmSummary[], PtsError>;
+    readonly translatePosts: (
+      input: PtsTranslatePostsInput,
+    ) => Effect.Effect<PtsTranslatePostsResult, PtsError>;
     readonly hasActiveWait: (
       childThreadId: ThreadId,
       runId: RunId,
@@ -103,6 +200,135 @@ const make = Effect.gen(function* () {
       yield* sql`SELECT ${columns} FROM pts_board_posts WHERE thread_id=${threadId} AND seq>${sinceSeq} ORDER BY seq`,
     );
   }, Effect.mapError(boardError));
+
+  const listProjectSwarms = Effect.fn("PtsBoardService.listProjectSwarms")(function* (
+    projectId: ProjectId,
+  ) {
+    const boards = sql`SELECT thread_id AS boardId, title AS boardTitle
+      FROM orchestration_v2_projection_threads
+      WHERE project_id=${projectId} AND deleted_at IS NULL AND archived_at IS NULL`;
+    const { activity, latest } = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          // Only spawn rows need a live child lookup. A mention alone doesn't prove a wake succeeded.
+          const activity = yield* sql<ActivityRow>`
+        SELECT p.thread_id AS threadId,p.seq,p.kind,p.from_handle AS fromHandle,
+          p.to_json AS toHandles,p.payload_json AS payload,p.created_at AS createdAt,
+          c.thread_id AS liveChildId,r.status AS runStatus,w.child_thread_id AS waitingId
+        FROM (${boards}) b JOIN pts_board_posts p ON p.thread_id=b.boardId
+        LEFT JOIN orchestration_v2_projection_threads c
+          ON c.thread_id=CASE WHEN p.kind='spawn' AND json_valid(p.payload_json)
+            THEN json_extract(p.payload_json,'$.childThreadId') END
+          AND c.project_id=${projectId} AND c.deleted_at IS NULL AND c.archived_at IS NULL
+        LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
+          SELECT run_id FROM orchestration_v2_projection_runs
+          WHERE thread_id=c.thread_id AND status<>'queued' ORDER BY ordinal DESC LIMIT 1
+        ) AND r.status IN ('preparing','starting','running','waiting','completed')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+            WHERE i.thread_id=c.thread_id AND i.run_id=r.run_id
+              AND i.type='run_interrupt_request' AND i.status<>'cancelled')
+        LEFT JOIN pts_board_waits w ON w.child_thread_id=c.thread_id
+          AND w.parent_thread_id=p.thread_id AND w.run_id=r.run_id
+        ORDER BY p.thread_id,p.seq`;
+          const latest = yield* sql<{ threadId: ThreadId; boardTitle: string }>`
+        SELECT ${columns}, b.boardTitle FROM (${boards}) b
+        JOIN pts_board_posts p ON p.thread_id=b.boardId AND p.seq=(
+          SELECT MAX(seq) FROM pts_board_posts WHERE thread_id=b.boardId
+        )`;
+          return { activity, latest };
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly);
+    const groups = Map.groupBy(activity, (post) => post.threadId);
+    const summaries: PtsProjectSwarmSummary[] = [];
+    for (const row of latest) {
+      const group = groups.get(row.threadId)!;
+      const latestPost = Option.getOrNull(decodeLatestPost(row));
+      if (!latestPost)
+        yield* Effect.logWarning("Ignoring invalid latest PTS post", { threadId: row.threadId });
+      summaries.push({
+        threadId: row.threadId,
+        title: row.boardTitle,
+        postCount: group.length,
+        ...(yield* countWorkers(group)),
+        latestPost,
+        updatedAt: group.at(-1)!.createdAt,
+      });
+    }
+    return summaries.sort(
+      (a, b) =>
+        Number(b.hasActiveSwarm) - Number(a.hasActiveSwarm) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
+  }, Effect.mapError(boardError));
+
+  const translations = yield* KeyedLock.make<ThreadId>();
+  const translatePosts = Effect.fn("PtsBoardService.translatePosts")(
+    function* (input: PtsTranslatePostsInput) {
+      const { threadId, seqs, targetLang = "ko", modelOverride } = input;
+      const load =
+        seqs === undefined
+          ? listPosts(threadId)
+          : seqs.length === 0
+            ? Effect.succeed([])
+            : sql`SELECT ${columns} FROM pts_board_posts WHERE thread_id=${threadId} AND ${sql.in("seq", seqs)} ORDER BY seq`.pipe(
+                Effect.flatMap(decodePosts),
+              );
+      const posts = yield* load;
+      const { translate } = yield* settings.get();
+      let cachedCount = 0;
+      let skippedCount = 0;
+      const pending = posts.filter((post) => {
+        if (post.translation?.[targetLang]) {
+          cachedCount++;
+          return false;
+        }
+        if (translate.keepKoreanArtifacts && post.lang === "ko") {
+          skippedCount++;
+          return false;
+        }
+        return true;
+      });
+      const result = {
+        posts,
+        cachedCount,
+        skippedCount,
+        translatedCount: 0,
+        unavailableReason: null,
+      };
+      if (!pending.length) return result;
+      if (translate.when === "off" && modelOverride === undefined)
+        return { ...result, unavailableReason: "Translation is turned off in Swarm settings." };
+      const model = modelOverride ?? translate.model;
+      const translator = yield* PtsPostTranslator;
+      let translatedCount = 0;
+      let unavailableReason: string | null = null;
+      for (const post of pending) {
+        const body = yield* translator({
+          model,
+          body: post.body,
+          explicit: modelOverride !== undefined,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (!body?.trim()) {
+          unavailableReason = `Translation model '${model}' is not currently reachable or configured.`;
+          break;
+        }
+        const at = DateTime.formatIso(yield* DateTime.now);
+        const entry = encodeJson({ body, model, at });
+        yield* sql`UPDATE pts_board_posts SET translation_json=json_set(COALESCE(translation_json,'{}'),${"$." + targetLang},json(${entry}))
+        WHERE thread_id=${threadId} AND seq=${post.seq}`;
+        translatedCount++;
+      }
+      return {
+        ...result,
+        posts: translatedCount ? yield* load : posts,
+        translatedCount,
+        unavailableReason,
+      };
+    },
+    (effect, input) => translations.withLock(input.threadId, effect),
+    Effect.mapError(boardError),
+  );
 
   const authorize = Effect.fn("PtsBoardService.authorize")(function* (
     caller: Caller,
@@ -465,6 +691,16 @@ const make = Effect.gen(function* () {
     return { posts, truncated };
   }, Effect.mapError(boardError));
 
-  return PtsBoardService.of({ authorize, post, wait, read, listPosts, hasActiveWait, clearWait });
+  return PtsBoardService.of({
+    authorize,
+    post,
+    wait,
+    read,
+    listPosts,
+    listProjectSwarms,
+    translatePosts,
+    hasActiveWait,
+    clearWait,
+  });
 });
 export const layer = Layer.effect(PtsBoardService, make).pipe(Layer.provide(BoardWait.layer));

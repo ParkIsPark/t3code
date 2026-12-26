@@ -50,6 +50,99 @@ export const PtsBoardPost = Schema.Struct({
   createdAt: Schema.String,
 });
 export type PtsBoardPost = typeof PtsBoardPost.Type;
+
+export const PtsListProjectSwarms = Schema.Struct({ projectId: ProjectId });
+export type PtsListProjectSwarms = typeof PtsListProjectSwarms.Type;
+export const PtsProjectSwarmSummary = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  postCount: Schema.Int,
+  totalWorkers: Schema.Int,
+  workingWorkers: Schema.Int,
+  waitingWorkers: Schema.Int,
+  activeWaitChildThreadIds: Schema.Array(ThreadId),
+  workerStatuses: Schema.Record(
+    ThreadId,
+    Schema.Literals(["working", "waiting", "done", "retired"]),
+  ),
+  doneWorkers: Schema.Int,
+  retiredWorkers: Schema.Int,
+  hasActiveSwarm: Schema.Boolean,
+  latestPost: Schema.NullOr(PtsBoardPost),
+  updatedAt: Schema.String,
+});
+export type PtsProjectSwarmSummary = typeof PtsProjectSwarmSummary.Type;
+
+export const PtsTranslatePostsInput = Schema.Struct({
+  threadId: ThreadId,
+  seqs: Schema.optionalKey(Schema.Array(seq).check(Schema.isMaxLength(200))),
+  targetLang: Schema.optionalKey(Schema.Literals(["ko"])),
+  modelOverride: Schema.optionalKey(title),
+});
+export type PtsTranslatePostsInput = typeof PtsTranslatePostsInput.Type;
+export const PtsTranslatePostsResult = Schema.Struct({
+  posts: Schema.Array(PtsBoardPost),
+  translatedCount: Schema.Int,
+  cachedCount: Schema.Int,
+  skippedCount: Schema.Int,
+  unavailableReason: Schema.NullOr(Schema.String),
+});
+export type PtsTranslatePostsResult = typeof PtsTranslatePostsResult.Type;
+
+export const PtsPinnedFile = Schema.Struct({
+  path: Schema.NonEmptyString.check(Schema.isMaxLength(2048)),
+  label: Schema.optionalKey(title),
+});
+export type PtsPinnedFile = typeof PtsPinnedFile.Type;
+export const PtsPinnedArtifact = Schema.Struct({
+  id: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  title,
+  path: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
+  content: Schema.String.check(Schema.isMaxLength(65536)),
+  sourceThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  createdAt: Schema.String,
+});
+export type PtsPinnedArtifact = typeof PtsPinnedArtifact.Type;
+export const PtsProjectMeta = Schema.Struct({
+  projectId: ProjectId,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  instructions: Schema.String,
+  initialGoal: Schema.String,
+  pinnedFiles: Schema.Array(PtsPinnedFile),
+  pinnedArtifacts: Schema.Array(PtsPinnedArtifact),
+  pausedAt: Schema.NullOr(Schema.String),
+});
+export type PtsProjectMeta = typeof PtsProjectMeta.Type;
+export const PtsGetProjectMeta = Schema.Struct({ projectId: ProjectId });
+export type PtsGetProjectMeta = typeof PtsGetProjectMeta.Type;
+export const PtsPatchProjectMeta = Schema.Struct({
+  projectId: ProjectId,
+  coordinatorThreadId: Schema.optionalKey(PtsProjectMeta.fields.coordinatorThreadId),
+  instructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32768))),
+  initialGoal: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8000))),
+  pinnedFiles: Schema.optionalKey(PtsProjectMeta.fields.pinnedFiles.check(Schema.isMaxLength(100))),
+  pinnedArtifacts: Schema.optionalKey(
+    PtsProjectMeta.fields.pinnedArtifacts.check(Schema.isMaxLength(50)),
+  ),
+  addPinnedFile: Schema.optionalKey(PtsPinnedFile),
+  removePinnedFilePath: Schema.optionalKey(PtsPinnedFile.fields.path),
+  upsertPinnedArtifact: Schema.optionalKey(PtsPinnedArtifact),
+  removePinnedArtifactId: Schema.optionalKey(PtsPinnedArtifact.fields.id),
+  updatePinnedArtifactContent: Schema.optionalKey(
+    Schema.Struct({ id: PtsPinnedArtifact.fields.id, content: PtsPinnedArtifact.fields.content }),
+  ),
+  togglePinnedArtifactTask: Schema.optionalKey(
+    Schema.Struct({
+      id: PtsPinnedArtifact.fields.id,
+      markerOffset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      checked: Schema.Boolean,
+      expectedLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+    }),
+  ),
+  pausedAt: Schema.optionalKey(PtsProjectMeta.fields.pausedAt),
+});
+export type PtsPatchProjectMeta = typeof PtsPatchProjectMeta.Type;
+
 export const PtsProjectItem = Schema.Struct({
   id: Schema.String,
   projectId: ProjectId,

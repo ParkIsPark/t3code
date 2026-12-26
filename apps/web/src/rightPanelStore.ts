@@ -34,6 +34,11 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "pts-threads",
+  "pts-board",
+  "pts-context",
+  "pts-scheduled",
+  "pts-view",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -123,7 +128,12 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
-    };
+    }
+  | PtsSurface;
+
+/** The project workspace tabs: one of each beside a thread, all about that thread's project. */
+export type PtsSurfaceKind = Extract<RightPanelKind, `pts-${string}`>;
+type PtsSurface = { [Kind in PtsSurfaceKind]: { id: Kind; kind: Kind } }[PtsSurfaceKind];
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -217,6 +227,8 @@ interface RightPanelStoreState {
       "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
     >,
   ) => void;
+  /** Shows the project's Threads, Board, and Context tabs, with `activeKind` selected. */
+  openProjectWorkspaceTabs: (ref: ScopedThreadRef, activeKind?: PtsSurfaceKind) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
   openLinkedThread: (ref: ScopedThreadRef, target: LinkedThreadTarget) => void;
@@ -364,8 +376,20 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
+    case "pts-threads":
+      return { id: kind, kind };
+    case "pts-board":
+      return { id: kind, kind };
+    case "pts-context":
+      return { id: kind, kind };
+    case "pts-scheduled":
+      return { id: kind, kind };
+    case "pts-view":
+      return { id: kind, kind };
   }
 };
+
+const PROJECT_WORKSPACE_KINDS = ["pts-threads", "pts-board", "pts-context"] as const;
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -1144,8 +1168,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const activate =
               request.activeThreadYields === true ||
               !current.isOpen ||
-              current.surfaces.find((entry) => entry.id === current.activeSurfaceId)?.kind !==
-                "thread";
+              !["thread", "pts-threads"].includes(
+                current.surfaces.find((entry) => entry.id === current.activeSurfaceId)?.kind ?? "",
+              );
             // Record the union of offered ids even when refused, so an omitted child shrinking the key does not reopen.
             return automaticUpdate(state, threadKey, (thread) => ({
               ...(opened ? upsertSurface(thread, singletonSurface("subagents"), activate) : thread),
@@ -1201,6 +1226,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               existing ?? surface,
             );
           }),
+        ),
+      openProjectWorkspaceTabs: (ref, activeKind = "pts-threads") =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(
+              PROJECT_WORKSPACE_KINDS.reduce<ThreadRightPanelState>(
+                (panel, kind) => upsertSurface(panel, singletonSurface(kind)),
+                current,
+              ),
+              singletonSurface(activeKind),
+            ),
+          ),
         ),
       openThread: (ref, threadId) =>
         set((state) =>
@@ -1896,7 +1933,9 @@ useRightPanelStore.subscribe(() => {
 });
 
 function isConversationSurface(surface: RightPanelSurface) {
-  return surface.kind === "thread" || surface.kind === "linked-thread";
+  return (
+    surface.kind === "thread" || surface.kind === "linked-thread" || surface.kind === "pts-threads"
+  );
 }
 
 /**

@@ -126,8 +126,8 @@ export function SubagentPaneHeader(props: {
 }
 
 /**
- * A side chat or a subagent as a tab: the thread's own chat, which decides its bottom, the
- * composer or the read-only bar, as it does on the main screen.
+ * A side chat, a subagent, or another thread of the project as a tab: the thread's own chat,
+ * which decides its bottom, the composer or the read-only bar, as it does on the main screen.
  */
 export default function SideThreadPane(props: {
   /** The thread whose panel shows the tab. */
@@ -137,6 +137,8 @@ export default function SideThreadPane(props: {
   readonly onClose: () => void;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
+  /** Replaces the pane's own header, for a view that puts its own controls there. */
+  readonly headerSlot?: ReactNode;
 }) {
   const { parentRef, surface } = props;
   const { threadId } = surface;
@@ -191,9 +193,11 @@ export default function SideThreadPane(props: {
       ? scopeThreadRef(parentRef.environmentId, ownerParentId)
       : parentRef;
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
-  // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const kind = sideThreadKindOf(threadMeta) ?? "subagent";
+  const kind = sideThreadKindOf(threadMeta);
   const isSideChat = kind === "side-chat";
+  // Until it loads, a thread reads as a subagent, which is what most tabs hold.
+  const isStandalone = threadMeta !== null && kind === null;
+  const isSubagent = !isSideChat && !isStandalone;
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(parentRef.environmentId),
@@ -254,15 +258,15 @@ export default function SideThreadPane(props: {
     }
   };
 
-  const matchedSubagent = isSideChat
-    ? undefined
-    : selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId);
+  const matchedSubagent = isSubagent
+    ? selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId)
+    : undefined;
   const timingSource = shell?.source ?? projectionToTimingSource(projection);
   const reconciledSubagent =
     matchedSubagent === undefined
       ? null
       : reconcileProjectedSubagentWithShell(matchedSubagent, timingSource);
-  const subagentStatus = isSideChat
+  const subagentStatus = !isSubagent
     ? null
     : reconciledSubagent !== null
       ? normalizeSubagentStatus(reconciledSubagent.status)
@@ -279,7 +283,7 @@ export default function SideThreadPane(props: {
     (entry) => entry.instanceId === subagentProviderInstanceId,
   );
   const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
-  const stopTarget = isSideChat
+  const stopTarget = !isSubagent
     ? null
     : resolvePanelSubagentStopTarget({
         subagent: matchedSubagent,
@@ -335,9 +339,9 @@ export default function SideThreadPane(props: {
       ? isSideChat
         ? gt`Side chat`
         : gt`Subagent`
-      : isSideChat
-        ? thread.title
-        : formatSubagentDisplayTitle(thread.title);
+      : isSubagent
+        ? formatSubagentDisplayTitle(thread.title)
+        : thread.title;
 
   return (
     <div
@@ -345,7 +349,9 @@ export default function SideThreadPane(props: {
       data-testid="side-thread-pane"
       className="flex h-full min-h-0 flex-col"
     >
-      {isSideChat ? (
+      {props.headerSlot !== undefined ? (
+        props.headerSlot
+      ) : isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
           <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>
             {title}
@@ -389,15 +395,17 @@ export default function SideThreadPane(props: {
       ) : (
         <SubagentPaneHeader
           title={title}
-          onBackToSubagents={props.onBackToSubagents}
+          onBackToSubagents={isSubagent ? props.onBackToSubagents : undefined}
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={
-            <ThreadRelationshipIcon
-              driver={subagentDriver}
-              provider={subagentProvider}
-              status={subagentStatus}
-            />
+            isSubagent ? (
+              <ThreadRelationshipIcon
+                driver={subagentDriver}
+                provider={subagentProvider}
+                status={subagentStatus}
+              />
+            ) : null
           }
           trailing={
             <>

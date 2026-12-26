@@ -40,8 +40,10 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  BookOpen,
   Bot,
   CircleDotIcon,
+  Clock,
   Smartphone,
   ChevronDown,
   ChevronLeft,
@@ -49,7 +51,9 @@ import {
   FileDiff,
   Files,
   Globe2,
+  LayoutGrid,
   MessagesSquare,
+  Pin,
   Plus,
   TerminalSquare,
   Volume2Icon,
@@ -702,6 +706,16 @@ function surfaceTitle(
         return resolve(msg("Browser"));
       }
     }
+    case "pts-threads":
+      return resolve(msg({ context: "project panel tab" })`Threads`);
+    case "pts-board":
+      return resolve(msg({ context: "project panel tab" })`Board`);
+    case "pts-context":
+      return resolve(msg({ context: "project panel tab" })`Context`);
+    case "pts-scheduled":
+      return resolve(msg({ context: "project panel tab" })`Scheduled`);
+    case "pts-view":
+      return resolve(msg({ context: "project panel tab" })`Custom view`);
   }
 }
 
@@ -813,6 +827,16 @@ function SurfaceIcon({
       ) : (
         <Smartphone className="size-3 shrink-0" />
       );
+    case "pts-threads":
+      return <MessagesSquare className="size-3 shrink-0" />;
+    case "pts-board":
+      return <LayoutGrid className="size-3 shrink-0" />;
+    case "pts-context":
+      return <BookOpen className="size-3 shrink-0" />;
+    case "pts-scheduled":
+      return <Clock className="size-3 shrink-0" />;
+    case "pts-view":
+      return <Pin className="size-3 shrink-0" />;
   }
 }
 
@@ -836,13 +860,13 @@ function sideChatTabState(shell: EnvironmentThreadShell | null) {
 
 const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
 const selectIsSubagentTab = (shell: EnvironmentThreadShell | null) =>
-  shell !== null && shell.lineage.sideChat !== true;
+  shell !== null && shell.lineage.relationshipToParent === "subagent";
 const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) =>
   shell === null
     ? null
-    : shell.lineage.sideChat === true
-      ? shell.title
-      : formatSubagentDisplayTitle(shell.title);
+    : selectIsSubagentTab(shell)
+      ? formatSubagentDisplayTitle(shell.title)
+      : shell.title;
 
 // Static dots: a side chat or subagent tab can stay open for a whole run.
 function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId: ThreadId }) {

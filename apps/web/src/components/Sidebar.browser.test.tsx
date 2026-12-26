@@ -625,7 +625,7 @@ describe("sidebar render isolation", () => {
     expect(requestedMenuProjectCwds().has("/projects/project-002")).toBe(false);
 
     await userEvent.type(reopenedSearch, "project-001");
-    await expect.element(page.getByText("project-001")).toBeVisible();
+    await expect.element(page.getByRole("option", { name: "project-001" })).toBeVisible();
     await userEvent.clear(reopenedSearch);
     await expect.element(page.getByText("project-095")).toBeVisible();
 

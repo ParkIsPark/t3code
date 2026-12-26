@@ -340,6 +340,8 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as PtsBoard from "./pts/PtsBoardService.ts";
 import * as PtsItems from "./pts/PtsProjectItemService.ts";
+import * as PtsMeta from "./pts/PtsProjectMetaService.ts";
+import * as PtsTranslation from "./pts/PtsPostTranslator.ts";
 import * as PtsSettings from "./pts/PtsSettingsService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
@@ -3506,6 +3508,7 @@ const layerWsRpc = (
         const issues = yield* IssueService.IssueService;
         const ptsBoard = yield* PtsBoard.PtsBoardService;
         const ptsItems = yield* PtsItems.PtsProjectItemService;
+        const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
         const ptsSettings = yield* PtsSettings.PtsSettingsService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -3578,6 +3581,10 @@ const layerWsRpc = (
         const secretCheck = yield* SecretCheck.SecretCheck;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
+        const ptsTranslator = PtsTranslation.makeTranslator({
+          settings: serverSettings,
+          generators: textGenerators,
+        });
         const apiBalances = yield* ApiBalanceService.ApiBalanceService;
         const sourceControlRepositories =
           yield* SourceControlRepositoryService.SourceControlRepositoryService;
@@ -3747,6 +3754,13 @@ const layerWsRpc = (
           [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
           [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
           [WS_METHODS.ptsListPosts]: (input) => ptsBoard.listPosts(input.threadId, input.sinceSeq),
+          [WS_METHODS.ptsListProjectSwarms]: (input) => ptsBoard.listProjectSwarms(input.projectId),
+          [WS_METHODS.ptsTranslatePosts]: (input) =>
+            ptsBoard
+              .translatePosts(input)
+              .pipe(Effect.provideService(PtsTranslation.PtsPostTranslator, ptsTranslator)),
+          [WS_METHODS.ptsGetProjectMeta]: (input) => ptsMeta.get(input.projectId),
+          [WS_METHODS.ptsPatchProjectMeta]: (input) => ptsMeta.patch(input),
           [WS_METHODS.ptsClearWait]: (input) => ptsBoard.clearWait(input.childThreadId),
           [WS_METHODS.ptsPromote]: (input) => ptsItems.promote(input),
           [WS_METHODS.ptsUnpromote]: (input) => ptsItems.unpromote(input),
@@ -5327,6 +5341,7 @@ export const layer = Layer.unwrap(
     const issues = yield* IssueService.IssueService;
     const ptsBoard = yield* PtsBoard.PtsBoardService;
     const ptsItems = yield* PtsItems.PtsProjectItemService;
+    const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
     const ptsSettings = yield* PtsSettings.PtsSettingsService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -5374,6 +5389,7 @@ export const layer = Layer.unwrap(
                 Layer.mergeAll(
                   Layer.succeed(PtsBoard.PtsBoardService, ptsBoard),
                   Layer.succeed(PtsItems.PtsProjectItemService, ptsItems),
+                  Layer.succeed(PtsMeta.PtsProjectMetaService, ptsMeta),
                   Layer.succeed(PtsSettings.PtsSettingsService, ptsSettings),
                 ),
               ),

@@ -30,6 +30,7 @@ import {
   type PersistentThreadTerminalPanelProps,
 } from "../PersistentThreadTerminals";
 import { IssueGlyph } from "../issue/issuePresentation";
+import { PtsProjectSurface } from "../pts/PtsProjectSurface";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
@@ -422,6 +423,22 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           onOpenInMainView={
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
           }
+        />
+      );
+    case "pts-threads":
+    case "pts-board":
+    case "pts-context":
+    case "pts-scheduled":
+    case "pts-view":
+      return (
+        <PtsProjectSurface
+          kind={surface.kind}
+          hostRef={threadRef}
+          serverThreadRef={props.serverThreadRef}
+          projectId={props.files.projectId}
+          parentPanel={props.sideChatParentPanel}
+          composerDraftTarget={props.composerDraftTarget}
+          onOpenFile={props.files.onOpenFile}
         />
       );
     case "linked-thread":

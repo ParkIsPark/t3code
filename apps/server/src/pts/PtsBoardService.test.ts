@@ -35,6 +35,10 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Board from "./PtsBoardService.ts";
 import * as Items from "./PtsProjectItemService.ts";
+import { PtsPostTranslator } from "./PtsPostTranslator.ts";
+import { TextGeneratorRequestError } from "../textGeneration/textGeneratorDrivers.ts";
+import { PtsProjectMetaService } from "./PtsProjectMetaService.ts";
+import { PtsSettingsService } from "./PtsSettingsService.ts";
 import * as Pts from "./layer.ts";
 
 const projectId = ProjectId.make("project:wake");
@@ -162,6 +166,256 @@ const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "pts-test-" 
 const testLayer = Layer.unwrap(Effect.map(ServerConfig.ServerConfig, runtime)).pipe(
   Layer.provide(configLayer),
 );
+
+it.effect("summarizes live project boards with active swarms first, then newest posts", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn, orchestrator } = yield* setup;
+    const sql = yield* SqlClient.SqlClient;
+    const waiting = yield* spawn("waiting");
+    const done = yield* spawn("done");
+    const retired = yield* spawn("retired");
+    const working = yield* spawn("working");
+    yield* board.wait(waiting, {});
+    yield* board.post(done, { kind: "done", body: "Ready" });
+    yield* board.post(lead, {
+      kind: "retire",
+      payload: { handle: "retired" },
+      toHandles: ["all"],
+      body: "Retired",
+    });
+    const latestPost = (yield* board.listPosts(parentThreadId)).at(-1)!;
+    for (const title of ["older", "newer", "archived", "deleted", "other"]) {
+      const threadId = ThreadId.make("thread:" + title);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-" + title),
+        threadId,
+        projectId: title === "other" ? ProjectId.make("other") : projectId,
+        title,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const thread = (yield* orchestrator.getThreadShell(threadId))!;
+      yield* board.post(thread, { kind: "message", body: title });
+      yield* sql`UPDATE pts_board_posts SET created_at=${title === "older" ? "2099-01-01" : "2099-02-01"} WHERE thread_id=${threadId}`;
+      if (title === "archived" || title === "deleted")
+        yield* orchestrator.dispatch({
+          type: title === "archived" ? "thread.archive" : "thread.delete",
+          commandId: CommandId.make(title),
+          threadId,
+        });
+    }
+    const summaries = yield* board.listProjectSwarms(projectId);
+    assert.deepEqual(
+      summaries.map((s) => s.title),
+      ["Parent", "newer", "older"],
+    );
+    assert.deepEqual(summaries[0], {
+      threadId: parentThreadId,
+      title: "Parent",
+      postCount: 7,
+      totalWorkers: 4,
+      workingWorkers: 1,
+      waitingWorkers: 1,
+      activeWaitChildThreadIds: [waiting.id],
+      workerStatuses: {
+        [waiting.id]: "waiting",
+        [done.id]: "done",
+        [retired.id]: "retired",
+        [working.id]: "working",
+      },
+      doneWorkers: 1,
+      retiredWorkers: 1,
+      hasActiveSwarm: true,
+      latestPost,
+      updatedAt: latestPost.createdAt,
+    });
+    assert.isFalse(summaries[1]!.hasActiveSwarm);
+    yield* board.post(lead, { kind: "message", body: "Resume", toHandles: ["all"] });
+    const [resumed] = yield* board.listProjectSwarms(projectId);
+    assert.equal(resumed!.workingWorkers, 2);
+    assert.equal(resumed!.workerStatuses[waiting.id], "working");
+    assert.isEmpty(resumed!.activeWaitChildThreadIds);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("reads committed board summaries while the writer holds a transaction", () =>
+  Effect.gen(function* () {
+    const { board, lead } = yield* setup;
+    yield* board.post(lead, { kind: "message", body: "Committed" });
+    const sql = yield* SqlClient.SqlClient;
+    const started = yield* Deferred.make<void>();
+    const commit = yield* Deferred.make<void>();
+    const writer = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`UPDATE pts_board_posts SET body='Edited' WHERE thread_id=${parentThreadId}`;
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(commit);
+        }),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    const [snapshot] = yield* board
+      .listProjectSwarms(projectId)
+      .pipe(Effect.ensuring(Deferred.succeed(commit, undefined)));
+    yield* Fiber.join(writer);
+    assert.equal(snapshot!.latestPost?.body, "Committed");
+    assert.equal((yield* board.listProjectSwarms(projectId))[0]!.latestPost?.body, "Edited");
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("isolates corrupt activity and latest post data in project summaries", () =>
+  Effect.gen(function* () {
+    const { board, lead, spawn } = yield* setup;
+    const sql = yield* SqlClient.SqlClient;
+    yield* spawn("one");
+    yield* spawn("two");
+    yield* board.post(lead, { kind: "message", body: "Old" });
+    yield* board.post(lead, { kind: "decision", body: "Latest" });
+    yield* sql`UPDATE pts_board_posts SET translation_json='{' WHERE seq=1`;
+    yield* sql`UPDATE pts_board_posts SET payload_json='{' WHERE seq=2`;
+    yield* sql`UPDATE pts_board_posts SET to_json='{' WHERE seq=3`;
+    const [summary] = yield* board.listProjectSwarms(projectId);
+    assert.equal(summary!.postCount, 4);
+    assert.equal(summary!.workingWorkers, 1);
+    assert.equal(summary!.latestPost?.body, "Latest");
+    yield* sql`UPDATE pts_board_posts SET translation_json='{' WHERE seq=4`;
+    assert.isNull((yield* board.listProjectSwarms(projectId))[0]!.latestPost);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "persists Korean translations once, skips Korean posts and keeps originals on failure",
+  () =>
+    Effect.gen(function* () {
+      const { board, lead } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      const settings = yield* PtsSettingsService;
+      const { seq } = yield* board.post(lead, { kind: "finding", body: "A result" });
+      yield* board.post(lead, { kind: "artifact", lang: "ko", body: "원문" });
+      yield* sql`UPDATE pts_board_posts SET translation_json='{"fr":{"body":"Résultat","model":"test","at":"now"}}'
+      WHERE thread_id=${parentThreadId} AND seq=${seq}`;
+      let calls = 0;
+      const translate = board.translatePosts({ threadId: parentThreadId }).pipe(
+        Effect.provideService(PtsPostTranslator, ({ body, model }) =>
+          Effect.sync(() => {
+            calls++;
+            assert.equal(body, "A result");
+            assert.equal(model, "gemma-26b");
+            return "결과";
+          }),
+        ),
+      );
+      const first = yield* translate;
+      assert.equal(first.translatedCount, 1);
+      assert.equal(first.skippedCount, 1);
+      assert.equal(first.posts[0]!.translation?.ko?.body, "결과");
+      assert.equal(first.posts[0]!.translation?.fr?.body, "Résultat");
+      assert.deepEqual(yield* board.listPosts(parentThreadId), first.posts);
+      const second = yield* translate;
+      assert.equal(calls, 1);
+      assert.equal(second.cachedCount, 1);
+      assert.equal(second.translatedCount, 0);
+      assert.isNull(second.unavailableReason);
+      const next = yield* board.post(lead, { kind: "message", body: "Still English" });
+      const request = { threadId: parentThreadId, seqs: [next.seq] };
+      yield* settings.patch({ translate: { when: "off" } });
+      const off = yield* board
+        .translatePosts(request)
+        .pipe(
+          Effect.provideService(PtsPostTranslator, () => Effect.die("Translation is disabled")),
+        );
+      assert.equal(off.unavailableReason, "Translation is turned off in Swarm settings.");
+      const unavailable = yield* board
+        .translatePosts({ ...request, modelOverride: "ollama:test" })
+        .pipe(
+          Effect.provideService(PtsPostTranslator, () =>
+            Effect.fail(new TextGeneratorRequestError({ detail: "Offline" })),
+          ),
+        );
+      assert.equal(
+        unavailable.unavailableReason,
+        "Translation model 'ollama:test' is not currently reachable or configured.",
+      );
+      assert.lengthOf(unavailable.posts, 1);
+      assert.equal(unavailable.posts[0]!.body, "Still English");
+      assert.isNull(unavailable.posts[0]!.translation);
+      assert.equal(unavailable.translatedCount, 0);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("patches only requested project metadata and validates the project and coordinator", () =>
+  Effect.gen(function* () {
+    yield* setup;
+    const meta = yield* PtsProjectMetaService;
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepEqual(yield* meta.get(projectId), {
+      projectId,
+      coordinatorThreadId: null,
+      instructions: "",
+      initialGoal: "",
+      pinnedFiles: [],
+      pinnedArtifacts: [],
+      pausedAt: null,
+    });
+    const other = ProjectId.make("other");
+    yield* Effect.flip(meta.patch({ projectId: other, instructions: "unknown" }));
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES(${other},'Other','other','[]','now','now')`;
+    yield* Effect.flip(meta.patch({ projectId: other, coordinatorThreadId: parentThreadId }));
+    const input = {
+      projectId,
+      coordinatorThreadId: parentThreadId,
+      instructions: "Keep tests",
+      initialGoal: "Ship",
+      pausedAt: "now",
+      pinnedFiles: [{ path: "one.ts" }],
+      pinnedArtifacts: [
+        {
+          id: "one",
+          title: "Spec",
+          content: "Notes",
+          sourceThreadId: parentThreadId,
+          createdAt: "now",
+        },
+      ],
+    };
+    assert.deepEqual(yield* meta.patch(input), input);
+    for (const column of ["archived_at", "deleted_at", "project_id"]) {
+      yield* sql`UPDATE orchestration_v2_projection_threads SET ${sql(column)}=${other} WHERE thread_id=${parentThreadId}`;
+      assert.isNull((yield* meta.get(projectId)).coordinatorThreadId);
+      yield* Effect.flip(meta.patch({ projectId, coordinatorThreadId: parentThreadId }));
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=NULL,deleted_at=NULL,project_id=${projectId} WHERE thread_id=${parentThreadId}`;
+    }
+    yield* sql`UPDATE pts_projects SET options_json='{"keep":1}' WHERE project_id=${projectId}`;
+    const update = {
+      projectId,
+      pausedAt: null,
+      coordinatorThreadId: null,
+      instructions: "Updated",
+    };
+    assert.deepEqual(yield* meta.patch(update), { ...input, ...update });
+    assert.deepEqual(yield* sql`SELECT options_json FROM pts_projects`, [
+      { options_json: '{"keep":1}' },
+    ]);
+    yield* sql`UPDATE pts_projects SET pinned_files_json='{',pinned_artifacts_json='[{}]' WHERE project_id=${projectId}`;
+    assert.deepEqual(yield* meta.get(projectId), {
+      ...input,
+      ...update,
+      pinnedFiles: [],
+      pinnedArtifacts: [],
+    });
+    yield* sql`UPDATE projection_projects SET deleted_at='now' WHERE project_id=${projectId}`;
+    yield* Effect.flip(meta.patch({ projectId, initialGoal: "Deleted" }));
+  }).pipe(Effect.provide(testLayer)),
+);
+
 it.effect(
   "keeps the parent asleep through a worker wait and wakes it once after the mentioned worker finishes",
   () =>
@@ -234,6 +488,145 @@ it.effect(
     }).pipe(Effect.provide(configLayer)),
 );
 
+it.effect("merges pin edits from stale clients and never revives a deleted artifact on save", () =>
+  Effect.gen(function* () {
+    yield* setup;
+    const meta = yield* PtsProjectMetaService;
+    const clients = yield* Effect.all([meta.get(projectId), meta.get(projectId)]);
+    assert.deepEqual(clients[0], clients[1]);
+    const edits = clients.map((client, i) => ({
+      projectId: client.projectId,
+      addPinnedFile: { path: i + ".ts" },
+      upsertPinnedArtifact: { id: String(i), title: "Note", content: "Draft", createdAt: "now" },
+    }));
+    yield* Effect.forEach(edits, (edit) => meta.patch(edit), { concurrency: 2 });
+    const merged = yield* meta.get(projectId);
+    assert.sameDeepMembers(
+      [...merged.pinnedFiles],
+      edits.map((edit) => edit.addPinnedFile),
+    );
+    assert.sameDeepMembers(
+      [...merged.pinnedArtifacts],
+      edits.map((edit) => edit.upsertPinnedArtifact),
+    );
+    yield* meta.patch({ projectId, removePinnedFilePath: "0.ts", removePinnedArtifactId: "0" });
+    yield* meta.patch({ projectId, updatePinnedArtifactContent: { id: "0", content: "Stale" } });
+    const updated = yield* meta.patch({
+      projectId,
+      addPinnedFile: { path: "1.ts", label: "Main" },
+      updatePinnedArtifactContent: { id: "1", content: "Final" },
+    });
+    assert.deepEqual(updated.pinnedFiles, [{ path: "1.ts", label: "Main" }]);
+    assert.deepEqual(updated.pinnedArtifacts, [
+      { ...edits[1]!.upsertPinnedArtifact, content: "Final" },
+    ]);
+    const pinnedFiles = Array.from({ length: 100 }, (_, i) => ({ path: String(i) }));
+    const pinnedArtifacts = Array.from({ length: 50 }, (_, i) => ({
+      ...edits[0]!.upsertPinnedArtifact,
+      id: String(i),
+    }));
+    const full = yield* meta.patch({ projectId, pinnedFiles, pinnedArtifacts });
+    yield* Effect.flip(meta.patch({ projectId, addPinnedFile: { path: "extra" } }));
+    yield* Effect.flip(
+      meta.patch({ projectId, upsertPinnedArtifact: { ...pinnedArtifacts[0]!, id: "extra" } }),
+    );
+    assert.deepEqual(yield* meta.get(projectId), full);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "merges concurrent checklist clicks and ignores stale labels, fenced tasks and deleted artifacts",
+  () =>
+    Effect.gen(function* () {
+      yield* setup;
+      const meta = yield* PtsProjectMetaService;
+      const id = "plan";
+      const content = "- [ ] A\n> 2. [ ] B\n~~~\n- [ ] Example\n~~~";
+      yield* meta.patch({
+        projectId,
+        upsertPinnedArtifact: { id, title: "Plan", content, createdAt: "now" },
+      });
+      const first = {
+        id,
+        markerOffset: content.indexOf("[ ] A"),
+        expectedLabel: "A",
+        checked: true,
+      };
+      const second = {
+        id,
+        markerOffset: content.indexOf("[ ] B"),
+        expectedLabel: "B",
+        checked: true,
+      };
+      const toggle = (togglePinnedArtifactTask: typeof first) =>
+        meta.patch({ projectId, togglePinnedArtifactTask });
+      yield* Effect.all([toggle(first), toggle(second)], { concurrency: 2 });
+      const saved = yield* meta.get(projectId);
+      assert.equal(
+        saved.pinnedArtifacts[0]!.content,
+        "- [x] A\n> 2. [x] B\n~~~\n- [ ] Example\n~~~",
+      );
+      yield* toggle({ ...first, checked: false, expectedLabel: "Moved" });
+      yield* toggle({
+        ...first,
+        markerOffset: content.indexOf("[ ] Example"),
+        expectedLabel: "Example",
+      });
+      assert.deepEqual(yield* meta.get(projectId), saved);
+      yield* meta.patch({ projectId, removePinnedArtifactId: id });
+      assert.isEmpty((yield* toggle(first)).pinnedArtifacts);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("only toggles parsed tasks when the client omits the expected label", () =>
+  Effect.gen(function* () {
+    yield* setup;
+    const meta = yield* PtsProjectMetaService;
+    const id = "examples";
+    const content = [
+      "```",
+      "- [ ] Example",
+      "```",
+      "",
+      "> ```",
+      "> - [ ] Example",
+      "> ```",
+      "",
+      "    - [ ] Example",
+      "",
+      "> - [ ] Real item",
+    ].join("\n");
+    yield* meta.patch({
+      projectId,
+      upsertPinnedArtifact: { id, title: "Examples", content, createdAt: "now" },
+    });
+    for (const match of content.matchAll(/\[ \]/g)) {
+      yield* meta.patch({
+        projectId,
+        togglePinnedArtifactTask: { id, markerOffset: match.index, checked: true },
+      });
+    }
+    const saved = yield* meta.get(projectId);
+    assert.equal(
+      saved.pinnedArtifacts[0]!.content,
+      content.replace("[ ] Real item", "[x] Real item"),
+    );
+  }).pipe(Effect.provide(testLayer)),
+);
+
+const assertInactiveSwarm = Effect.fn("test.assertInactiveSwarm")(function* (
+  expected: "done" | "retired" = "done",
+) {
+  const board = yield* Board.PtsBoardService;
+  const [summary] = yield* board.listProjectSwarms(projectId);
+  assert.isFalse(summary!.hasActiveSwarm);
+  assert.equal(summary!.waitingWorkers, 0);
+  assert.equal(summary!.workingWorkers, 0);
+  assert.isEmpty(summary!.activeWaitChildThreadIds);
+  assert.equal(Object.keys(summary!.workerStatuses).length, summary!.totalWorkers);
+  for (const status of Object.values(summary!.workerStatuses)) assert.equal(status, expected);
+});
+
 it.effect(
   "settles failed and cancelled waits, explicit releases and flags repeated exchanges",
   () =>
@@ -244,6 +637,7 @@ it.effect(
         yield* board.wait(worker, {});
         yield* finish(worker.id, status);
         if (status === "completed") yield* board.clearWait(worker.id);
+        yield* assertInactiveSwarm();
         assert.equal((yield* tasks).find((t) => t.childThreadId === worker.id)?.status, status);
       }
       const a = yield* spawn("a");
@@ -284,6 +678,9 @@ it.effect.each(["stop", "cancel"])(
       const child = yield* spawn(handle);
       yield* board.wait(child, {});
       yield* finish(child.id, "completed");
+      assert.deepEqual((yield* board.listProjectSwarms(projectId))[0]!.activeWaitChildThreadIds, [
+        child.id,
+      ]);
       const task = (yield* tasks).find((t) => t.childThreadId === child.id)!;
       assert.isNull(task.result);
       const threads = yield* ThreadManagement.ThreadManagementService;
@@ -325,6 +722,7 @@ it.effect.each(["stop", "cancel"])(
         yield* controller.awaitIdle;
         assert.isEmpty(result.woken);
         assert.isNull(result.warning);
+        yield* assertInactiveSwarm();
         const after = yield* orchestrator.getThreadRecords(child.id, ["runs", "messages"]);
         assert.deepEqual(after.runs, before.runs);
         assert.deepEqual(after.messages, before.messages);
@@ -400,6 +798,9 @@ it.effect("preserves a higher-mode worker's wait until an authorized sender wake
     assert.equal(denied.warning, "Could not wake @worker. Permission denied.");
     assert.isEmpty(denied.woken);
     assert.isTrue(yield* board.hasActiveWait(child.id, child.activeRunId!));
+    const [summary] = yield* board.listProjectSwarms(projectId);
+    assert.deepEqual(summary!.activeWaitChildThreadIds, [child.id]);
+    assert.equal(summary!.waitingWorkers, 1);
     assert.isNull((yield* tasks).find((t) => t.childThreadId === child.id)!.result);
     assert.deepEqual((yield* board.post(lead, mention)).woken, ["worker"]);
     assert.isFalse(yield* board.hasActiveWait(child.id, child.activeRunId!));
@@ -584,6 +985,7 @@ it.effect(
         assert.isNotNull((yield* tasks).find((t) => t.childThreadId === child.id)!.completedAt);
         yield* sql`INSERT INTO pts_board_waits(child_thread_id,parent_thread_id,run_id,board_seq,created_at)
           VALUES(${child.id},${parentThreadId},${child.activeRunId},${wait.seq},'now')`;
+        yield* assertInactiveSwarm("retired");
         const mention = yield* board.post(lead, {
           kind: "message",
           body: "Hello",

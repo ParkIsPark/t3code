@@ -117,6 +117,7 @@ import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
+import { PtsSidebarProjectsSection } from "./pts/PtsSidebarProjectsSection";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   pickableProjectGroups,
@@ -3952,6 +3953,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     : gt`No threads found`}
               </p>
             )
+          ) : null}
+          {showThreadList && projectGroups.length > 0 ? (
+            <PtsSidebarProjectsSection
+              groups={projectGroups}
+              threads={threads}
+              activeThreadRef={routeThreadRef}
+              onAddProject={openAddProjectCommandPalette}
+              onOpenThread={(threadRef) => void navigateToThread(threadRef)}
+              onNewThread={(projectRef) => {
+                if (isMobile) setOpenMobile(false);
+                void handleNewThread(readNewThreadProjectRef(projectRef));
+              }}
+            />
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {showEmptyState ? (
