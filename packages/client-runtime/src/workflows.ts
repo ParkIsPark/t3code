@@ -36,7 +36,16 @@ export interface WorkflowQuestionLink {
   readonly url: string;
 }
 
+export interface WorkflowAbProposal {
+  readonly cadence: "weekly" | "monthly";
+  readonly evidenceSummary: string;
+  readonly optionA: string;
+  readonly optionB: string;
+  readonly undoSnapshotId?: string;
+}
+
 export interface WorkflowQuestionView {
+  readonly abProposal?: WorkflowAbProposal;
   readonly title: string;
   readonly choices: ReadonlyArray<WorkflowQuestionChoice>;
   readonly body: string | null;
@@ -52,11 +61,31 @@ function field(value: unknown, key: string): unknown {
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
 
+function readAbProposal(data: unknown): WorkflowAbProposal | undefined {
+  if (field(data, "proposalKind") !== "ab-comparison") return undefined;
+  const cadence = field(data, "renewalCadence");
+  const evidenceSummary = text(field(data, "evidenceSummary"));
+  const optionA = text(field(data, "optionA"));
+  const optionB = text(field(data, "optionB"));
+  const undoSnapshotId = text(field(data, "undoSnapshotId"));
+  if ((cadence !== "weekly" && cadence !== "monthly") || !evidenceSummary || !optionA || !optionB)
+    return undefined;
+  return {
+    cadence,
+    evidenceSummary,
+    optionA,
+    optionB,
+    ...(undoSnapshotId ? { undoSnapshotId } : {}),
+  };
+}
+
 /**
  * What a question shows. `request` is whatever the workflow handed `ask`, so a part that is
  * missing or of another shape is left out instead of failing the whole list.
  */
 export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuestionView {
+  const data = field(question.request, "data");
+  const abProposal = readAbProposal(data);
   const choices = field(question.request, "choices");
   const details = field(question.request, "choiceDetails");
   const links = field(question.request, "links");
@@ -76,7 +105,8 @@ export function readWorkflowQuestion(question: WorkflowQuestion): WorkflowQuesti
             };
           })
       : [],
-    body: text(field(field(question.request, "data"), "body")),
+    body: text(field(data, "body")),
+    ...(abProposal ? { abProposal } : {}),
     links: Array.isArray(links)
       ? links.flatMap((link) => {
           const label = text(field(link, "label"));

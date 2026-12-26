@@ -391,6 +391,27 @@ describe("workflowRunChildren", () => {
 });
 
 describe("readWorkflowQuestion", () => {
+  it("keeps ordinary fields and only accepts complete A/B comparisons", () => {
+    const proposal = {
+      evidenceSummary: "12 samples",
+      optionA: "keep",
+      optionB: "replace",
+      undoSnapshotId: "s",
+    };
+    const data = {
+      ...proposal,
+      body: "Compare",
+      proposalKind: "ab-comparison",
+      renewalCadence: "weekly",
+    };
+    const view = readWorkflowQuestion(question("r", { data, choices: ["Defer"] }));
+    expect(view.abProposal).toEqual({ ...proposal, cadence: "weekly" });
+    expect(view.body).toBe("Compare");
+    expect(view.choices[0]?.value).toBe("Defer");
+    expect(
+      readWorkflowQuestion(question("r", { data: { ...data, optionB: 1 } })).abProposal,
+    ).toBeUndefined();
+  });
   it("reads the title, the choices and the body, and drops parts of another shape", () => {
     expect(
       readWorkflowQuestion(

@@ -1440,6 +1440,28 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const workflowsCounts = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:workflows:counts",
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsCounts>) =>
+      subscribe(WS_METHODS.workflowsCounts, input),
+  });
+  const workflowsCountsAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = Array.from(
+      new Set(JSON.parse(environmentIdsKey) as EnvironmentId[]),
+      (environmentId) => workflowsCounts({ environmentId, input: {} }),
+    );
+    return Atom.make((get) => {
+      const total = { needsYou: 0, active: 0, total: 0 };
+      for (const atom of sources) {
+        const counts = Option.getOrUndefined(AsyncResult.value(get(atom)));
+        if (!counts) continue;
+        total.needsYou += counts.needsYou;
+        total.active += counts.active;
+        total.total += counts.total;
+      }
+      return total;
+    }).pipe(Atom.withLabel("environment-data:server:workflows:counts-across:" + environmentIdsKey));
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -1750,6 +1772,8 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    workflowsCounts,
+    workflowsCountsAcross,
     workflowsLive,
     workflowsLiveAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {

@@ -68,6 +68,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
+import * as Signals from "../pts/PtsWatcherSignals.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
@@ -594,6 +595,7 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const signals = yield* Signals.PtsWatcherSignals;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
@@ -1499,7 +1501,7 @@ export const layer = Layer.effect(
       );
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      return result.success.code === 0 ? { stdout: result.success.stdout } : "skipped";
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1515,6 +1517,8 @@ export const layer = Layer.effect(
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
+      const watcher =
+        trigger === "scheduled" && Signals.isCiWatcher(task) && task.gateScript !== undefined;
       let persistedWebhook = false;
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
@@ -1634,9 +1638,10 @@ export const layer = Layer.effect(
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        let fingerprint: string | undefined;
         if (trigger === "scheduled" && active.gateScript !== undefined) {
           const gate = yield* checkGate(active, active.gateScript);
-          if (gate !== "passed") {
+          if (typeof gate === "string") {
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
@@ -1646,6 +1651,11 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
+          if (Signals.isCiWatcher(active)) {
+            if (!watcher || task.projectId !== active.projectId)
+              return { task: active, threadId: null, dispatchFailed: false };
+            fingerprint = Signals.fingerprintOf(gate.stdout.trim().split(/\r?\n/, 1)[0] ?? "");
+          }
         }
         // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
         if (
@@ -1653,6 +1663,27 @@ export const layer = Layer.effect(
           (yield* findTask(active.id))?.updatedAt !== active.updatedAt
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
+        }
+        if (fingerprint !== undefined) {
+          if (yield* isPaused(active.projectId))
+            return { task: active, threadId: null, dispatchFailed: false };
+          const duplicate =
+            fingerprint &&
+            (yield* signals
+              .repeat(active.projectId, fingerprint)
+              .pipe(
+                Effect.mapError((cause) =>
+                  taskError("Cannot check CI watcher signal.", { taskId: active.id, cause }),
+                ),
+              ));
+          if (!fingerprint || duplicate) {
+            yield* rescheduleMissedRun(
+              active,
+              DateTime.max(startedAt, yield* localNow),
+              duplicate ? "CI signal already open" : "no CI signal",
+            );
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
         if (webhook !== undefined) {
@@ -1808,6 +1839,14 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
+        if (fingerprint && threadId)
+          yield* signals
+            .record(active.projectId, fingerprint, fingerprint, threadId)
+            .pipe(
+              Effect.mapError((cause) =>
+                taskError("Cannot record CI watcher signal.", { taskId: active.id, cause }),
+              ),
+            );
         const lastRunQueued = runSucceeded && result.value.queued;
         const moved = result._tag === "Failure" && threadMovedAway(result.cause);
         // One transaction, so an edit cannot land between reading the schedule and
@@ -1929,7 +1968,9 @@ export const layer = Layer.effect(
         }),
         (reserved) =>
           reserved
-            ? run
+            ? watcher
+              ? signals.withLock(task.projectId, run)
+              : run
             : trigger !== "scheduled"
               ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
               : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
@@ -3636,4 +3677,4 @@ export const layer = Layer.effect(
       triggerWebhook,
     });
   }),
-);
+).pipe(Layer.provide(Signals.layer));

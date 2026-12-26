@@ -526,7 +526,10 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
   readonly allowAlreadySettled?: true;
 };
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" | "thread.create" }>
+  | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.create" }> & {
+      readonly initialContext?: { readonly messageId: MessageId; readonly text: string };
+    })
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -5052,7 +5055,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
 
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
+    command: Extract<DispatchCommand, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     yield* Effect.annotateCurrentSpan({
@@ -5141,6 +5144,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: thread,
     });
+    // A server note is part of creation, without a user prompt or a runnable turn.
+    if (command.initialContext !== undefined) {
+      yield* emitEvent({
+        type: "message.updated",
+        threadId: command.threadId,
+        providerInstanceId: command.modelSelection.instanceId,
+        occurredAt: now,
+        payload: {
+          id: command.initialContext.messageId,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          role: "system",
+          createdBy: "system",
+          creationSource: "server",
+          text: command.initialContext.text,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    }
     if (command.importedNativeThread !== undefined) {
       const providerThreadId = nativeImportProviderThreadId(
         command.modelSelection.instanceId,

@@ -24,6 +24,7 @@ it.effect("adds PTS to an upstream database without changing its migration histo
       [1, "PtsTables"],
       [2, "PtsCrossProjectChat"],
       [3, "PtsThreadOptions"],
+      [4, "PtsWatchers"],
     ]);
     assert.lengthOf(
       yield* sql`SELECT name FROM sqlite_master WHERE tbl_name='pts_cross_project_messages' AND name LIKE 'pts_cross_project%'`,

@@ -44,6 +44,9 @@ import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
   it("allows resource observation without granting lock operations", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetWatchersStatus)).toBe(
+      AuthOrchestrationReadScope,
+    );
     expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetResources)).toBe(AuthOrchestrationReadScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.ptsGetLockSummary)).toBe(
       AuthOrchestrationReadScope,
@@ -59,6 +62,10 @@ describe("RPC authorization scopes", () => {
     );
     expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, WS_METHODS.ptsGetResources)).toBe(false);
     for (const method of [
+      WS_METHODS.ptsTestWatcherTrigger,
+      WS_METHODS.ptsEnsureCiFailWatcher,
+      WS_METHODS.ptsInstallRenewalWorkflows,
+      WS_METHODS.ptsUndoRenewalSnapshot,
       WS_METHODS.ptsAcquireLock,
       WS_METHODS.ptsReleaseLock,
       WS_METHODS.ptsRequestLockRelease,

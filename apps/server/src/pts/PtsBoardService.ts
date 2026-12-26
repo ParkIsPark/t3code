@@ -134,6 +134,14 @@ const countWorkers = Effect.fn("PtsBoardService.countWorkers")(function* (
     hasActiveSwarm: counts.working + counts.waiting > 0,
   };
 });
+interface ActiveWorker {
+  projectId: ProjectId;
+  threadId: ThreadId;
+  childThreadId: ThreadId;
+  handle: string;
+  lastActivity: string;
+  waiting: number;
+}
 interface WaitRow {
   childThreadId: ThreadId;
   runId: RunId;
@@ -149,6 +157,11 @@ const boardError = (cause: unknown) =>
 export class PtsBoardService extends Context.Service<
   PtsBoardService,
   {
+    readonly activeWorkers: () => Effect.Effect<readonly ActiveWorker[], PtsError>;
+    readonly retireStalled: (
+      worker: ActiveWorker,
+      cutoff: string,
+    ) => Effect.Effect<boolean, PtsError>;
     readonly authorize: (
       caller: Caller,
       access: "read" | "write",
@@ -472,6 +485,67 @@ const make = Effect.gen(function* () {
     Effect.mapError(boardError),
   );
 
+  const workers = (threadId?: ThreadId) => sql<ActiveWorker>`
+    WITH spawns AS (
+      SELECT thread_id, created_at, json_extract(payload_json,'$.handle') AS handle,
+        json_extract(payload_json,'$.childThreadId') AS child
+      FROM pts_board_posts WHERE kind='spawn' AND json_valid(payload_json)
+        ${threadId ? sql`AND thread_id=${threadId}` : sql``}
+    )
+    SELECT b.project_id AS projectId,b.thread_id AS threadId,s.child AS childThreadId,s.handle,
+      w.child_thread_id IS NOT NULL AS waiting,
+      max(s.created_at, c.updated_at,
+        coalesce((SELECT max(created_at) FROM pts_board_posts
+          WHERE thread_id=s.thread_id AND from_handle=s.handle),''),
+        coalesce((SELECT max(max(requested_at,coalesce(completed_at,''),
+          coalesce(json_extract(payload_json,'$.startedAt'),''))) FROM orchestration_v2_projection_runs
+          WHERE thread_id=s.child),''),
+        coalesce((SELECT max(coalesce(completed_at,started_at)) FROM orchestration_v2_projection_provider_turns
+          WHERE thread_id=s.child),''),
+        coalesce((SELECT max(updated_at) FROM orchestration_v2_projection_turn_items WHERE thread_id=s.child),'')
+      ) AS lastActivity
+    FROM spawns s
+    JOIN orchestration_v2_projection_threads b ON b.thread_id=s.thread_id AND b.deleted_at IS NULL AND b.archived_at IS NULL
+    JOIN orchestration_v2_projection_threads c ON c.thread_id=s.child AND c.project_id=b.project_id
+      AND c.deleted_at IS NULL AND c.archived_at IS NULL
+    LEFT JOIN pts_board_waits w ON w.child_thread_id=s.child
+    WHERE NOT EXISTS (SELECT 1 FROM pts_board_posts p WHERE p.thread_id=s.thread_id AND
+      ((p.kind='done' AND p.from_handle=s.handle) OR (p.kind='retire' AND json_valid(p.payload_json)
+        AND coalesce(json_extract(p.payload_json,'$.handle'),p.from_handle)=s.handle)))`;
+  const activeWorkers = Effect.fn("PtsBoardService.activeWorkers")(() =>
+    workers().pipe(NodeSqliteClient.readOnly, Effect.mapError(boardError)),
+  );
+  const retireStalled = Effect.fn("PtsBoardService.retireStalled")(function* (
+    { threadId, childThreadId, projectId, handle }: ActiveWorker,
+    cutoff: string,
+  ) {
+    // Recheck under the wake lock and writer transaction. A newly parked worker must stay parked.
+    return yield* wakes.withLock(
+      childThreadId,
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const live = (yield* workers(threadId)).find(
+            (row) =>
+              row.childThreadId === childThreadId &&
+              row.handle === handle &&
+              row.projectId === projectId,
+          );
+          if (!live || live.waiting || live.lastActivity >= cutoff) return false;
+          if (
+            (yield* sql`SELECT 1 FROM pts_projects WHERE project_id=${projectId} AND paused_at IS NOT NULL`)
+              .length
+          )
+            return false;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`INSERT INTO pts_board_posts(thread_id,seq,kind,from_handle,to_json,body,payload_json,lang,created_at)
+        SELECT ${threadId},COALESCE(MAX(seq),0)+1,'retire','stall-monitor','[]','Worker inactive past retirement threshold.',
+        ${encodeJson({ handle, childThreadId })},'en',${now} FROM pts_board_posts WHERE thread_id=${threadId}`;
+          return true;
+        }),
+      ),
+    );
+  }, Effect.mapError(boardError));
+
   const retire = Effect.fn("PtsBoardService.retire")(function* (
     caller: Caller,
     input: typeof PtsPostInput.Type,
@@ -704,6 +778,8 @@ const make = Effect.gen(function* () {
   }, Effect.mapError(boardError));
 
   return PtsBoardService.of({
+    activeWorkers,
+    retireStalled,
     authorize,
     post,
     wait,

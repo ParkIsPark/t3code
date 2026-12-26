@@ -338,6 +338,8 @@ import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
+import * as PtsWatchers from "./pts/PtsWatcherService.ts";
+import * as PtsRenewal from "./pts/PtsRenewalWorkflows.ts";
 import * as PtsBoard from "./pts/PtsBoardService.ts";
 import * as PtsItems from "./pts/PtsProjectItemService.ts";
 import { PtsProjectChatService } from "./pts/PtsProjectChatService.ts";
@@ -3510,6 +3512,8 @@ const layerWsRpc = (
         const pullRequests = yield* PullRequestService.PullRequestService;
         const issues = yield* IssueService.IssueService;
         const ptsBoard = yield* PtsBoard.PtsBoardService;
+        const ptsWatchers = yield* PtsWatchers.PtsWatcherService;
+        const ptsRenewal = yield* PtsRenewal.PtsRenewalWorkflows;
         const ptsItems = yield* PtsItems.PtsProjectItemService;
         const ptsChat = yield* PtsProjectChatService;
         const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
@@ -3767,6 +3771,14 @@ const layerWsRpc = (
           [WS_METHODS.ptsSendCrossProjectMessage]: (input) =>
             ptsChat.sendUserCrossProjectReply(input),
           [WS_METHODS.ptsRestartCoordinator]: (input) => ptsChat.restartCoordinator(input),
+          [WS_METHODS.ptsGetWatchersStatus]: () => ptsWatchers.getStatus(),
+          [WS_METHODS.ptsTestWatcherTrigger]: (input) => ptsWatchers.testWatcherTrigger(input),
+          [WS_METHODS.ptsEnsureCiFailWatcher]: (input) =>
+            ptsWatchers.ensureCiFailWatcher(input.projectId),
+          [WS_METHODS.ptsInstallRenewalWorkflows]: (input) =>
+            ptsRenewal.installRenewalWorkflows(input),
+          [WS_METHODS.ptsUndoRenewalSnapshot]: (input) =>
+            ptsRenewal.undoRenewalSnapshot(input.snapshotId),
           [WS_METHODS.ptsListPosts]: (input) => ptsBoard.listPosts(input.threadId, input.sinceSeq),
           [WS_METHODS.ptsListProjectSwarms]: (input) => ptsBoard.listProjectSwarms(input.projectId),
           [WS_METHODS.ptsTranslatePosts]: (input) =>
@@ -5361,6 +5373,8 @@ export const layer = Layer.unwrap(
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const ptsBoard = yield* PtsBoard.PtsBoardService;
+    const ptsWatchers = yield* PtsWatchers.PtsWatcherService;
+    const ptsRenewal = yield* PtsRenewal.PtsRenewalWorkflows;
     const ptsItems = yield* PtsItems.PtsProjectItemService;
     const ptsChat = yield* PtsProjectChatService;
     const ptsMeta = yield* PtsMeta.PtsProjectMetaService;
@@ -5412,6 +5426,8 @@ export const layer = Layer.unwrap(
               Layer.provide(
                 Layer.mergeAll(
                   Layer.succeed(PtsBoard.PtsBoardService, ptsBoard),
+                  Layer.succeed(PtsWatchers.PtsWatcherService, ptsWatchers),
+                  Layer.succeed(PtsRenewal.PtsRenewalWorkflows, ptsRenewal),
                   Layer.succeed(PtsItems.PtsProjectItemService, ptsItems),
                   Layer.succeed(PtsProjectChatService, ptsChat),
                   Layer.succeed(PtsMeta.PtsProjectMetaService, ptsMeta),

@@ -57,6 +57,7 @@ import { Input } from "../ui/input";
 import { Kbd } from "../ui/kbd";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { ScrollArea } from "../ui/scroll-area";
+import { PtsRenewalProposalCard, PtsRenewalRunUndo } from "../pts/PtsRenewalProposalCard";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
@@ -1115,7 +1116,12 @@ export function WorkflowInbox({
       onOpenThread={(thread) => onOpenThread(node.run.runId, thread)}
       onOpenReference={(reference, opener) => openLink(reference, opener)}
       {...(decides ? { onDecide: closeRun } : {})}
-      context={context}
+      context={
+        <>
+          {context}
+          <PtsRenewalRunUndo environmentId={environmentId} run={node.run} />
+        </>
+      }
       referencesAfter={linkActions}
     />
   );
@@ -1759,6 +1765,15 @@ function InboxPreview({
         {viewer}
       </div>
       <div className="shrink-0 border-t bg-card px-4 py-3">
+        {answered !== null || closedElsewhere ? (
+          <PtsRenewalRunUndo
+            environmentId={environmentId}
+            run={run}
+            undoSnapshotId={view.abProposal?.undoSnapshotId}
+          />
+        ) : view.abProposal === undefined ? null : (
+          <PtsRenewalProposalCard proposal={view.abProposal} />
+        )}
         {closedElsewhere ? (
           <p className="text-sm text-muted-foreground">
             <T>

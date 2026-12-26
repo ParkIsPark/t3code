@@ -2,7 +2,9 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
+  InboxIcon,
   LockIcon,
+  RadarIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -21,7 +23,7 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
@@ -45,6 +47,7 @@ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPr
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -242,6 +245,39 @@ function SidebarUtilityItem({
   );
 }
 
+/** The way to workflow runs, with how many wait on you across every connected server. */
+function SidebarReviewInboxItem({ onNavigate }: { readonly onNavigate: () => void }) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const workflowEnvIds = useWorkflowEnvironmentIds();
+  const { needsYou } = useAtomValue(
+    serverEnvironment.workflowsCountsAcross(JSON.stringify(workflowEnvIds)),
+  );
+  const count = needsYou > 99 ? "99+" : String(needsYou);
+  return (
+    <SidebarUtilityItem
+      icon={
+        <>
+          <InboxIcon />
+          {needsYou > 0 ? (
+            <span
+              aria-hidden
+              className="absolute top-0 right-0 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.75 text-3xs leading-none font-medium text-primary-foreground tabular-nums ring-2 ring-sidebar @max-[14.5rem]:top-1 @max-[14.5rem]:size-1.5 @max-[14.5rem]:min-w-0 @max-[14.5rem]:p-0"
+            >
+              <span className="@max-[14.5rem]:hidden">{count}</span>
+            </span>
+          ) : null}
+        </>
+      }
+      label={needsYou > 0 ? gt`Review inbox, ${{ count }} waiting on you` : gt`Review inbox`}
+      onClick={() => {
+        onNavigate();
+        void navigate({ to: "/workflows" });
+      }}
+    />
+  );
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -285,6 +321,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleResourcesClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/resources" });
+  };
+
+  const handleWatchersClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/scheduled-tasks" });
   };
 
   const handleBackClick = () => {
@@ -342,6 +383,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
+          <SidebarReviewInboxItem onNavigate={closeMobileSidebar} />
+          <SidebarUtilityItem
+            icon={<RadarIcon />}
+            label={gt`Watchers and scheduled tasks`}
+            onClick={handleWatchersClick}
+          />
           <SidebarUtilityItem
             icon={<LockIcon />}
             label={gt`Resources and locks`}

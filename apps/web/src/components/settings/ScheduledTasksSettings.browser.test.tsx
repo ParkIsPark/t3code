@@ -105,6 +105,8 @@ function secondaryEnvironment() {
   return { ...environment(), environmentId: secondaryId, label: "Secondary" };
 }
 
+// The watchers above the tasks read a query of their own.
+vi.mock("../pts/PtsWatchersSection", () => ({ PtsWatchersSection: () => null }));
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,

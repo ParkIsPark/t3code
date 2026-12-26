@@ -503,6 +503,7 @@ import {
   ScheduledTaskRunNowResult,
   ScheduledTaskSetEnabledInput,
   ScheduledTaskUpsertInput,
+  ScheduledTask,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
@@ -675,6 +676,11 @@ export const WS_METHODS = {
   ptsGetThreadScale: "pts.getThreadScale",
   ptsSetThreadScale: "pts.setThreadScale",
   ptsGetLockSummary: "pts.getLockSummary",
+  ptsGetWatchersStatus: "pts.getWatchersStatus",
+  ptsTestWatcherTrigger: "pts.testWatcherTrigger",
+  ptsEnsureCiFailWatcher: "pts.ensureCiFailWatcher",
+  ptsInstallRenewalWorkflows: "pts.installRenewalWorkflows",
+  ptsUndoRenewalSnapshot: "pts.undoRenewalSnapshot",
   ptsGetResources: "pts.getResources",
   ptsAcquireLock: "pts.acquireLock",
   ptsReleaseLock: "pts.releaseLock",
@@ -968,6 +974,31 @@ const WsPtsSetThreadScaleRpc = Rpc.make(WS_METHODS.ptsSetThreadScale, {
 const WsPtsGetLockSummaryRpc = Rpc.make(WS_METHODS.ptsGetLockSummary, {
   payload: Schema.Struct({}),
   success: Pts.PtsLockSummary,
+  error: Pts.PtsError,
+});
+const WsPtsGetWatchersStatusRpc = Rpc.make(WS_METHODS.ptsGetWatchersStatus, {
+  payload: Schema.Struct({}),
+  success: Pts.PtsWatchersStatus,
+  error: Pts.PtsError,
+});
+const WsPtsTestWatcherTriggerRpc = Rpc.make(WS_METHODS.ptsTestWatcherTrigger, {
+  payload: Pts.PtsTestWatcherTriggerInput,
+  success: Pts.PtsTestWatcherTriggerResult,
+  error: Pts.PtsError,
+});
+const WsPtsEnsureCiFailWatcherRpc = Rpc.make(WS_METHODS.ptsEnsureCiFailWatcher, {
+  payload: Schema.Struct({ projectId: ProjectId }),
+  success: ScheduledTask,
+  error: Pts.PtsError,
+});
+const WsPtsInstallRenewalWorkflowsRpc = Rpc.make(WS_METHODS.ptsInstallRenewalWorkflows, {
+  payload: Schema.Struct({ overwrite: Schema.optionalKey(Schema.Boolean) }),
+  success: Pts.PtsRenewalWorkflowsStatus,
+  error: Pts.PtsError,
+});
+const WsPtsUndoRenewalSnapshotRpc = Rpc.make(WS_METHODS.ptsUndoRenewalSnapshot, {
+  payload: Schema.Struct({ snapshotId: Schema.NonEmptyString }),
+  success: Pts.PtsRenewalSnapshot,
   error: Pts.PtsError,
 });
 const WsPtsGetResourcesRpc = Rpc.make(WS_METHODS.ptsGetResources, {
@@ -2993,6 +3024,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPtsGetThreadScaleRpc,
   WsPtsSetThreadScaleRpc,
   WsPtsGetLockSummaryRpc,
+  WsPtsGetWatchersStatusRpc,
+  WsPtsTestWatcherTriggerRpc,
+  WsPtsEnsureCiFailWatcherRpc,
+  WsPtsInstallRenewalWorkflowsRpc,
+  WsPtsUndoRenewalSnapshotRpc,
   WsPtsGetResourcesRpc,
   WsPtsAcquireLockRpc,
   WsPtsReleaseLockRpc,

@@ -1,3 +1,7 @@
+import * as Watchers from "./PtsWatcherService.ts";
+import * as Monitor from "./PtsStallMonitor.ts";
+import * as Guard from "./PtsBusGuardProbe.ts";
+import * as Renewal from "./PtsRenewalWorkflows.ts";
 import * as Chat from "./PtsProjectChatService.ts";
 import * as Policy from "./ProjectRuntimePolicy.ts";
 import * as Layer from "effect/Layer";
@@ -22,4 +26,11 @@ export const layer = Layer.mergeAll(Board.layer, Items.layer, Chat.layer).pipe(
   Layer.provideMerge(Policy.layerTurnContext),
   Layer.provideMerge(layerResources),
   Layer.provideMerge(Policy.layer),
+);
+
+export const layerWatchers = Layer.merge(Watchers.layer, Monitor.layerLoop).pipe(
+  Layer.provideMerge(Monitor.layer),
+  Layer.provideMerge(Renewal.layer),
+  Layer.provide(Guard.layer.pipe(Layer.provide(Guard.layerQuery))),
+  Layer.provideMerge(layer),
 );

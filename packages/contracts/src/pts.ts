@@ -588,3 +588,96 @@ export class PtsError extends Schema.TaggedError<PtsError>()("PtsError", {
   message: Schema.String,
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
+
+export const PtsStallMonitorStatus = Schema.Struct({
+  status: Schema.Literals(["running", "idle"]),
+  retireAfterMinutes: settingsFields.retireAfterMinutes,
+  lastTickAt: Schema.NullOr(Schema.String),
+  checkedSwarms: Schema.Int,
+  retiredCount: Schema.Int,
+  pausedProjectsSkipped: Schema.Int,
+});
+export type PtsStallMonitorStatus = typeof PtsStallMonitorStatus.Type;
+
+const taskStatus = Schema.Literals([
+  "not_installed",
+  "unavailable",
+  "disabled",
+  "running",
+  "ready",
+]);
+export const PtsBusGuardStatus = Schema.Struct({
+  status: taskStatus,
+  taskName: Schema.Literal("bus-guard"),
+  detail: Schema.String,
+  agentBusStatus: taskStatus,
+  checkedAt: Schema.String,
+});
+export type PtsBusGuardStatus = typeof PtsBusGuardStatus.Type;
+
+export const PtsRenewalSnapshot = Schema.Struct({
+  id: Schema.String,
+  runId: Schema.String,
+  cadence: Schema.Literals(["weekly", "monthly"]),
+  targetKind: Schema.Literals(["pts-settings", "project-instructions", "project-items"]),
+  targetId: Schema.String,
+  choice: Schema.String,
+  summary: Schema.String,
+  appliedAt: Schema.String,
+  revertedAt: Schema.NullOr(Schema.String),
+});
+export type PtsRenewalSnapshot = typeof PtsRenewalSnapshot.Type;
+export const PtsRenewalWorkflowsStatus = Schema.Struct({
+  weeklyInstalled: Schema.Boolean,
+  monthlyInstalled: Schema.Boolean,
+  workflowsEnabled: Schema.Boolean,
+  recentSnapshots: Schema.Array(PtsRenewalSnapshot),
+});
+export type PtsRenewalWorkflowsStatus = typeof PtsRenewalWorkflowsStatus.Type;
+
+export const PtsWatcherSignal = Schema.Struct({
+  id: Schema.String,
+  watcherId: Schema.String,
+  projectId: ProjectId,
+  fingerprint: Schema.String,
+  threadId: Schema.NullOr(ThreadId),
+  summary: Schema.String,
+  triggerCount: Schema.Int,
+  firstSeenAt: Schema.String,
+  lastSeenAt: Schema.String,
+});
+export type PtsWatcherSignal = typeof PtsWatcherSignal.Type;
+export const PtsWatchersStatus = Schema.Struct({
+  ciFailWatchers: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      projectId: ProjectId,
+      enabled: Schema.Boolean,
+      lastRunStatus: Schema.String,
+      lastRunAt: Schema.NullOr(Schema.String),
+      nextRunAt: Schema.NullOr(Schema.String),
+    }),
+  ),
+  stallMonitor: PtsStallMonitorStatus,
+  busGuard: PtsBusGuardStatus,
+  recentSignals: Schema.Array(PtsWatcherSignal),
+  renewalWorkflows: PtsRenewalWorkflowsStatus,
+});
+export type PtsWatchersStatus = typeof PtsWatchersStatus.Type;
+const signalText = Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))));
+export const PtsTestWatcherTriggerInput = Schema.Struct({
+  watcherId: Schema.Literal("ci-fail-watcher"),
+  projectId: ProjectId,
+  signalFingerprint: signalText,
+  summary: signalText,
+  dryRunNoSignal: Schema.optionalKey(Schema.Boolean),
+});
+export type PtsTestWatcherTriggerInput = typeof PtsTestWatcherTriggerInput.Type;
+export const PtsTestWatcherTriggerResult = Schema.Struct({
+  outcome: Schema.Literals(["paused", "no_signal", "deduplicated", "opened"]),
+  threadId: Schema.NullOr(ThreadId),
+  triggerCount: Schema.Int,
+  tokensUsed: Schema.Literal(0),
+});
+export type PtsTestWatcherTriggerResult = typeof PtsTestWatcherTriggerResult.Type;

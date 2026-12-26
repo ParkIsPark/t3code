@@ -264,6 +264,50 @@ it.effect("keeps a one-time task due when an edited-out gate skips the run", () 
   }),
 );
 
+it.effect("dispatches a CI gate signal once across empty and repeated polls", () =>
+  Effect.gen(function* () {
+    const output = yield* Ref.make("");
+    const gatedLayer = makeScheduledTaskServiceLayer({
+      processRunner: {
+        run: () =>
+          Ref.get(output).pipe(Effect.map((stdout) => ({ ...processRunOutput(0), stdout }))),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES(${input.projectId},'CI',${process.cwd()},'[]',${now},${now})`;
+      const { task } = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          title: "ci-fail-watcher",
+          gateScript: "check",
+          threadMode: "new_thread",
+          schedule: { type: "interval", everyMs: 60000 },
+        }),
+      );
+      let next = task.nextRunAt;
+      for (const stdout of ["", "run-7\nfirst", "run-7\nsecond"]) {
+        yield* Ref.set(output, stdout);
+        yield* TestClock.adjust("61 seconds");
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== next),
+          Stream.runHead,
+        );
+        next = (yield* service.list()).tasks[0]!.nextRunAt;
+      }
+      expect(yield* sql`SELECT fingerprint,trigger_count FROM pts_watcher_signals`).toEqual([
+        { fingerprint: "run-7", trigger_count: 2 },
+      ]);
+      expect(
+        yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads WHERE project_id=${input.projectId}`,
+      ).toHaveLength(1);
+    }).pipe(Effect.provide(gatedLayer));
+  }),
+);
+
 it.effect("starts a timed run only after its gate script exits 0", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));

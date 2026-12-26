@@ -2,6 +2,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Cause from "effect/Cause";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PtsRenewalSnapshot } from "@t3tools/contracts/pts";
 import {
   WorkflowRequestError,
   type WorkflowQuestion,
@@ -59,6 +60,8 @@ const state = vi.hoisted(() => ({
   commands: [] as Array<unknown>,
   fail: null as string | null,
   references: {} as Record<string, ReadonlyArray<unknown>>,
+  watchers: { query: "watchers" },
+  snapshots: [] as ReadonlyArray<PtsRenewalSnapshot>,
   // What the live subscription says once an answer lands.
   onAnswer: null as (() => void) | null,
   // Holds the answer's reply until it settles, as on a slow connection.
@@ -82,12 +85,23 @@ vi.mock(import("../../state/server"), async (original) => {
     },
   };
 });
+vi.mock(import("../../state/pts"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    ptsWatchersStatusAtom: (() => state.watchers) as never,
+    ptsUndoRenewalSnapshot: { ...actual.ptsUndoRenewalSnapshot, permissionAtom: () => canOperate },
+  };
+});
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((request: unknown) => {
     const answered = (data: unknown) => ({ data, error: null, isPending: false, refresh: vi.fn() });
     if (request === null) return answered(null);
     if (request === state.live) return answered(state.snapshot);
+    if (request === state.watchers) {
+      return answered({ renewalWorkflows: { recentSnapshots: state.snapshots } });
+    }
     const runId = (request as { runId?: string }).runId ?? "";
     if (state.snapshot.runs.some((listed) => (listed as { runId?: string }).runId === runId)) {
       return answered({ run: null, steps: [], references: state.references[runId] ?? [] });
@@ -200,6 +214,7 @@ function setup() {
   state.commands = [];
   state.fail = null;
   state.references = {};
+  state.snapshots = [];
   state.onAnswer = null;
   state.reply = null;
 }
@@ -258,6 +273,83 @@ describe("WorkflowInbox", () => {
       { runId: "a", name: "triage", choice: "Bug" },
       { runId: "b", name: "triage", choice: "Intended" },
     ]);
+  });
+
+  it("shows a renewal's two options, answers by number, and offers undo once applied", async () => {
+    setup();
+    await using _ = await desktop();
+    const renewal = { ...run("r", "Weekly renewal run"), workflow: "pts-weekly-renewal" };
+    const ask: WorkflowQuestion = {
+      ...question("r", 1),
+      request: {
+        title: "Weekly swarm settings",
+        choices: ["Apply A", "Apply B", "Defer"],
+        data: {
+          body: "Current worker limit is 3.",
+          proposalKind: "ab-comparison",
+          renewalCadence: "weekly",
+          optionA: "Limit concurrent workers to 2.",
+          optionB: "Allow up to 4 concurrent workers.",
+          evidenceSummary: "12 measured runs",
+        },
+      },
+    };
+    state.snapshot = { workflows: [], runs: [renewal], questions: [ask] };
+    state.snapshots = [
+      {
+        id: "snapshot",
+        runId: "r",
+        cadence: "weekly",
+        targetKind: "pts-settings",
+        targetId: "global",
+        choice: "Apply B",
+        summary: "Allow up to 4 concurrent workers.",
+        appliedAt: at(2),
+        revertedAt: null,
+      },
+    ];
+    const inbox = (scope: "needs-you" | "all") => (
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope={scope}
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />
+    );
+    await using screen = await render(inbox("needs-you"));
+    const card = screen.getByRole("region", { name: "Proposed change" });
+    for (const text of [
+      "Weekly renewal",
+      "Limit concurrent workers to 2.",
+      "Allow up to 4 concurrent workers.",
+      "12 measured runs",
+    ]) {
+      await expect.element(card.getByText(text)).toBeVisible();
+    }
+    await expect.element(screen.getByText("Current worker limit is 3.")).toBeVisible();
+
+    await userEvent.keyboard("2");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(state.commands).toEqual([{ runId: "r", name: "triage", choice: "Apply B" }]),
+    );
+
+    state.snapshot = { workflows: [], runs: [{ ...renewal, status: "completed" }], questions: [] };
+    await screen.rerender(inbox("all"));
+    await screen.getByRole("button", { name: "Undo applied change" }).click();
+    await vi.waitFor(() => expect(state.commands.at(-1)).toEqual({ snapshotId: "snapshot" }));
+
+    state.snapshots = [{ ...state.snapshots[0]!, revertedAt: at(3) }];
+    await screen.rerender(inbox("all"));
+    await expect.element(screen.getByText("Reverted")).toBeVisible();
   });
 
   it("moves with J on a non-Latin layout unless a shortcut is configured on the key", async () => {
